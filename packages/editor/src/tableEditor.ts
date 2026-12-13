@@ -5,6 +5,7 @@
 // 而表格恰好是「结构上想网格、存储上要源码」的典型——弹窗管网格，写回管源码。
 
 import { t } from './i18n.ts'
+import { prepareDialog, trapDialogFocus } from './dialog.ts'
 import { iconSvg } from './icons.ts'
 import {
   addCol,
@@ -22,7 +23,7 @@ import {
 export function openTableEditor(opts: {
   /** 表格块的原文（GFM 管道表格）。 */
   source: string
-  /** 完成（含点遮罩 / Esc）：把网格序列化回 Markdown。 */
+  /** 完成（含「编辑源码」）：把网格序列化回 Markdown；取消 / 遮罩 / Esc 丢弃草稿。 */
   onDone: (markdown: string) => void
   /** 「编辑源码」：同样先写回网格结果，再由调用方把块切到源码编辑。 */
   onEditSource: (markdown: string) => void
@@ -38,14 +39,18 @@ export function openTableEditor(opts: {
   backdrop.className = 'modal-backdrop'
   const card = document.createElement('div')
   card.className = 'modal-card table-editor-card'
-  card.setAttribute('role', 'dialog')
-  card.setAttribute('aria-modal', 'true')
+  let releaseFocus: () => void = () => {}
 
   const header = document.createElement('div')
   header.className = 'modal-header'
   const title = document.createElement('h2')
   title.className = 'modal-title'
   title.textContent = t('tableTitle')
+  prepareDialog(card, title)
+  const cancelBtn = document.createElement('button')
+  cancelBtn.type = 'button'
+  cancelBtn.className = 'btn btn-ghost'
+  cancelBtn.textContent = t('cancel')
   const sourceBtn = document.createElement('button')
   sourceBtn.type = 'button'
   // 次要动作统一 ghost（与 dialog.ts 的确认/取消同一套语言）
@@ -54,8 +59,8 @@ export function openTableEditor(opts: {
   const doneBtn = document.createElement('button')
   doneBtn.type = 'button'
   doneBtn.className = 'btn btn-primary'
-  doneBtn.textContent = t('done')
-  header.append(title, sourceBtn, doneBtn)
+  doneBtn.textContent = t('tableDone')
+  header.append(title, cancelBtn, sourceBtn, doneBtn)
 
   const bodyEl = document.createElement('div')
   bodyEl.className = 'table-editor-body'
@@ -63,11 +68,13 @@ export function openTableEditor(opts: {
   card.append(header, bodyEl)
   backdrop.appendChild(card)
 
-  function finish(editSource: boolean): void {
+  function finish(commit: boolean, editSource = false): void {
     if (closed) return
     closed = true
     document.removeEventListener('keydown', onKey, true)
     backdrop.remove()
+    releaseFocus()
+    if (!commit) return
     // 没改：不要写回。点「编辑源码」则传原始 source，让上游 applyTableMarkdown
     // 看到 md === block.raw 自行跳过，避免「打开表格看一眼」也变脏。
     if (!dirty) {
@@ -273,8 +280,9 @@ export function openTableEditor(opts: {
     bodyEl.appendChild(grid)
   }
 
-  sourceBtn.addEventListener('click', () => finish(true))
-  doneBtn.addEventListener('click', () => finish(false))
+  cancelBtn.addEventListener('click', () => finish(false))
+  sourceBtn.addEventListener('click', () => finish(true, true))
+  doneBtn.addEventListener('click', () => finish(true))
   backdrop.addEventListener('click', (e) => {
     if (e.target === backdrop) finish(false)
   })
@@ -282,6 +290,6 @@ export function openTableEditor(opts: {
 
   renderGrid()
   document.body.appendChild(backdrop)
-  // 焦点落到第一个单元格，打开就能敲
-  requestAnimationFrame(() => focusCell(-1, 0))
+  // 焦点落到第一个单元格，打开就能敲；Tab 不离开弹窗。
+  releaseFocus = trapDialogFocus(card, bodyEl.querySelector('textarea'))
 }
