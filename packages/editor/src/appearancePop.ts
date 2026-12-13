@@ -16,6 +16,7 @@ import { t } from './i18n.ts'
 
 let root: HTMLElement | null = null
 let dispose: (() => void) | null = null
+let returnFocus: HTMLElement | null = null
 
 /** 排版行左侧的标签格（与滑块的三个格子同处一个网格，见 .appearance-quick）。 */
 function labelCell(text: string): HTMLElement {
@@ -26,10 +27,13 @@ function labelCell(text: string): HTMLElement {
 }
 
 export function closeAppearancePop(): void {
+  const restore = root?.contains(document.activeElement) ? returnFocus : null
   dispose?.()
   dispose = null
   root?.remove()
   root = null
+  returnFocus = null
+  restore?.focus({ preventScroll: true })
 }
 
 /** 打开（已开则关闭，即按钮上的 toggle 语义）。 */
@@ -43,6 +47,8 @@ export function openAppearancePop(anchor: HTMLElement): void {
   pop.className = 'appearance-pop'
   pop.setAttribute('role', 'dialog')
   pop.setAttribute('aria-modal', 'false')
+  pop.setAttribute('aria-label', t('themeAria'))
+  returnFocus = anchor
 
   // 主题那半块随设置重画；排版两个旋钮是常驻 DOM——拖动中途重建元素会直接掐断
   // 这次拖动（指针捕获跑在已被删除的节点上）。
@@ -57,6 +63,7 @@ export function openAppearancePop(anchor: HTMLElement): void {
     (n) => `${n}px`,
     { home: typographyHome(getSettings()).readingWidth, resetTip: t('sliderResetTip') },
   )
+  width.root.setAttribute('aria-label', t('readingWidth'))
   const zoom = Slider(
     getSettings().uiZoom,
     UI_ZOOM_STEPS[0],
@@ -66,6 +73,7 @@ export function openAppearancePop(anchor: HTMLElement): void {
     (n) => `${n}%`,
     { home: DEFAULT_SETTINGS.uiZoom, resetTip: t('sliderResetTip'), stops: UI_ZOOM_STEPS },
   )
+  zoom.root.setAttribute('aria-label', t('uiZoom'))
   // 三列网格而不是「每行一个 flex」：两行的标签宽度不同，各自 flex 会让两个
   // 滑块的起点错开；同一个网格里列宽才是共享的，也就不会写死 em 去赌文案长度。
   const quick = document.createElement('div')

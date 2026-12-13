@@ -28,6 +28,7 @@ import { Segmented, Slider, Switch } from './ui.ts'
 import { mountAppearance } from './themeGallery.ts'
 import { shortcutGroups } from './shortcutsPanel.ts'
 import { t } from './i18n.ts'
+import { prepareDialog, trapDialogFocus } from './dialog.ts'
 import { splitUploadCommand } from './imageInsert.ts'
 import { parseMermaidConfig } from './mermaid.ts'
 import { appInfoFor, resolvedAppName } from './appInfo.ts'
@@ -63,6 +64,17 @@ function h(tag: string, cls = ''): HTMLElement {
   return e
 }
 
+let settingLabelSeq = 0
+
+/** 设置行的可见标签同时成为控件的可访问名称。 */
+function connectControlLabel(label: HTMLElement, control: HTMLElement): void {
+  if (!label.id) label.id = `lector-setting-label-${++settingLabelSeq}`
+  const target = control.matches('input, textarea, select, [role="slider"], [role="switch"], [role="group"]')
+    ? control
+    : control.querySelector<HTMLElement>('input, textarea, select, [role="slider"], [role="switch"], [role="group"]')
+  target?.setAttribute('aria-labelledby', label.id)
+}
+
 /** 一行设置：标签在左，控件在右。`settings-row` 是搜索过滤的最小单位。 */
 function row(label: string, control: HTMLElement, hint?: string): HTMLElement {
   const r = h('div', 'settings-row')
@@ -79,6 +91,7 @@ function row(label: string, control: HTMLElement, hint?: string): HTMLElement {
     r.classList.add('has-hint')
   }
   r.append(lab, control)
+  connectControlLabel(span, control)
   return r
 }
 
@@ -90,6 +103,7 @@ function cellRow(label: string, slider: { root: HTMLElement; readout: HTMLElemen
   const span = h('span', 'row-label')
   span.textContent = label
   r.append(span, slider.root, slider.readout)
+  connectControlLabel(span, slider.root)
   return r
 }
 
@@ -136,11 +150,13 @@ export function openSettingsModal(onClose?: () => void) {
 
   const backdrop = h('div', 'modal-backdrop')
   const card = h('div', 'modal-card settings-card')
+  let releaseFocus: () => void = () => {}
 
   // ── 头部：标题 + 搜索 + 关闭 ──
   const header = h('div', 'modal-header settings-header')
   const title = h('h2', 'modal-title')
   title.textContent = t('settingsTitle')
+  prepareDialog(card, title)
 
   const search = h('input', 'settings-search') as HTMLInputElement
   search.type = 'search'
@@ -950,6 +966,7 @@ export function openSettingsModal(onClose?: () => void) {
     off()
     document.removeEventListener('keydown', onKey)
     closeSettingsModal()
+    releaseFocus()
     onClose?.()
   }
   activeClose = close
@@ -972,6 +989,6 @@ export function openSettingsModal(onClose?: () => void) {
   root = backdrop
 
   showSection(lastSection)
-  // 打开就聚焦搜索框？不。用户多数是"来改某一项"，聚焦搜索会让键盘输入
-  // 直接落进搜索框而误过滤；想搜的人按 ⌘F 或直接点。
+  // 搜索保持可选：默认落在当前分区，Tab 始终在面板内循环。
+  releaseFocus = trapDialogFocus(card, navButtons.get(lastSection))
 }

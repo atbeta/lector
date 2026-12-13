@@ -168,6 +168,7 @@ export const zh = {
   externalReload: '加载磁盘版本',
   externalKeep: '保留我的改动',
   lightboxClose: '关闭',
+  lightboxViewer: '图片查看器',
   zoomFit: '适应窗口',
   zoomIn: '放大',
   zoomOut: '缩小',
@@ -325,6 +326,7 @@ export const zh = {
   // {redoKey} 由调用方按平台渲染（keys.ts 的 modShift）：快捷键符号不能写死在文案里。
   menuUndoModeSwitch: '已还原切档前的正文 · {redoKey} 可重做',
   tableTitle: '编辑表格',
+  tableDone: '完成',
   tableEditSource: '编辑源码',
   tableAddRow: '添加行',
   tableAddCol: '添加列',
@@ -511,6 +513,7 @@ const en: Record<keyof typeof zh, string> = {
   externalReload: 'Load disk version',
   externalKeep: 'Keep my edits',
   lightboxClose: 'Close',
+  lightboxViewer: 'Image viewer',
   zoomFit: 'Fit to window',
   zoomIn: 'Zoom in',
   zoomOut: 'Zoom out',
@@ -661,6 +664,7 @@ const en: Record<keyof typeof zh, string> = {
   // {redoKey} is rendered per platform by the caller (modShift in keys.ts).
   menuUndoModeSwitch: 'Text from before the mode switch restored · {redoKey} to redo',
   tableTitle: 'Edit table',
+  tableDone: 'Done',
   tableEditSource: 'Edit source',
   tableAddRow: 'Add row',
   tableAddCol: 'Add column',

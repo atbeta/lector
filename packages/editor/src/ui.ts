@@ -25,9 +25,9 @@ export function Segmented<T extends string>(
   onChange: (v: T) => void,
 ): { root: HTMLElement; set: (v: T) => void } {
   const box = el('div', 'segmented')
+  box.setAttribute('role', 'group')
   const indicator = el('span', 'seg-indicator')
   box.appendChild(indicator)
-  const refs = new Map<string, HTMLButtonElement>()
 
   function placeIndicator() {
     const active = box.querySelector<HTMLButtonElement>('.seg-item.active')
@@ -38,8 +38,11 @@ export function Segmented<T extends string>(
   }
 
   function mark(v: T) {
-    box.querySelectorAll('.seg-item').forEach((b) => b.classList.remove('active'))
-    refs.get(v)?.classList.add('active')
+    box.querySelectorAll<HTMLButtonElement>('.seg-item').forEach((b) => {
+      const active = b.dataset.v === v
+      b.classList.toggle('active', active)
+      b.setAttribute('aria-pressed', String(active))
+    })
     placeIndicator()
   }
 
@@ -47,11 +50,11 @@ export function Segmented<T extends string>(
     const btn = el('button', 'seg-item' + (opt.v === value ? ' active' : '')) as HTMLButtonElement
     btn.textContent = opt.label
     btn.dataset.v = opt.v
+    btn.setAttribute('aria-pressed', String(opt.v === value))
     btn.addEventListener('click', () => {
       mark(opt.v)
       onChange(opt.v)
     })
-    refs.set(opt.v, btn)
     box.appendChild(btn)
   }
   placeIndicator()

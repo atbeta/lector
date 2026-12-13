@@ -16,6 +16,7 @@
 // 每张图一个浮层会让 DOM、事件绑与「当前打开的是哪张」的同步都变成 N 份。
 
 import { createZoomView, type ZoomView } from './zoomView.ts'
+import { trapDialogFocus } from './dialog.ts'
 import { t } from './i18n.ts'
 import { isMacLike } from './keys.ts'
 
@@ -23,8 +24,7 @@ let overlay: HTMLElement | null = null
 let zoom: ZoomView | null = null
 let closeBtn: HTMLButtonElement | null = null
 let open = false
-/** 关闭后要把焦点还给谁（打开前的 activeElement） */
-let restoreFocus: HTMLElement | null = null
+let releaseFocus: () => void = () => {}
 
 function build(): void {
   if (overlay) return
@@ -33,6 +33,7 @@ function build(): void {
   overlay.hidden = true
   overlay.setAttribute('role', 'dialog')
   overlay.setAttribute('aria-modal', 'true')
+  overlay.setAttribute('aria-label', t('lightboxViewer'))
 
   zoom = createZoomView({
     // 点空白（不是图本身、也没拖动过）关闭
@@ -79,12 +80,11 @@ function openLightbox(paint: (z: ZoomView) => void): void {
   build()
   if (!overlay || !zoom || open) return
   open = true
-  restoreFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
   paint(zoom)
   overlay.hidden = false
-  // 锁滚动：浮层是模态的，背景跟着滚会让人失去位置感
+  // 锁滚动：浮层是模态的，背景不该跟着滚，Tab 也不该落回正文
   document.documentElement.classList.add('lightbox-open')
-  closeBtn?.focus?.()
+  releaseFocus = trapDialogFocus(overlay, closeBtn)
 }
 
 export function hideLightbox(): void {
@@ -94,8 +94,8 @@ export function hideLightbox(): void {
   zoom?.clear()
   document.documentElement.classList.remove('lightbox-open')
   // 关闭后焦点归还正文，不然键盘用户卡在 hidden 的浮层里
-  restoreFocus?.focus?.()
-  restoreFocus = null
+  releaseFocus()
+  releaseFocus = () => {}
 }
 
 /**
@@ -113,6 +113,7 @@ export function mountLightbox(): () => void {
 
   return () => {
     document.removeEventListener('keydown', onKey, true)
+    releaseFocus()
     overlay?.remove()
     overlay = null
     zoom = null

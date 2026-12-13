@@ -2,6 +2,58 @@ import { t } from './i18n.ts'
 
 export type DialogAction = { id: string; label: string; primary?: boolean; danger?: boolean }
 
+let dialogTitleSeq = 0
+
+/** 所有模态卡共用的语义：角色、模态状态与可见标题关联。 */
+export function prepareDialog(card: HTMLElement, title: HTMLElement): void {
+  card.setAttribute('role', 'dialog')
+  card.setAttribute('aria-modal', 'true')
+  if (!title.id) title.id = `lector-dialog-title-${++dialogTitleSeq}`
+  card.setAttribute('aria-labelledby', title.id)
+}
+
+/**
+ * 把 Tab 留在模态卡里，关闭后把焦点还给打开前的位置。
+ * Esc 与提交语义仍由各个面板自己决定，这里只管理焦点生命周期。
+ */
+export function trapDialogFocus(card: HTMLElement, initial?: HTMLElement | null): () => void {
+  const restore = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  card.tabIndex = -1
+  const focusable = (): HTMLElement[] =>
+    [...card.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    )].filter((el) => el.getClientRects().length > 0)
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key !== 'Tab') return
+    const items = focusable()
+    if (items.length === 0) {
+      e.preventDefault()
+      card.focus()
+      return
+    }
+    const first = items[0]!
+    const last = items[items.length - 1]!
+    const active = document.activeElement
+    if (e.shiftKey && (active === first || !card.contains(active))) {
+      e.preventDefault()
+      last.focus()
+    } else if (!e.shiftKey && (active === last || !card.contains(active))) {
+      e.preventDefault()
+      first.focus()
+    }
+  }
+  document.addEventListener('keydown', onKey, true)
+  const frame = requestAnimationFrame(() => (initial ?? focusable()[0] ?? card).focus({ preventScroll: true }))
+  let disposed = false
+  return () => {
+    if (disposed) return
+    disposed = true
+    cancelAnimationFrame(frame)
+    document.removeEventListener('keydown', onKey, true)
+    if (restore?.isConnected) restore.focus({ preventScroll: true })
+  }
+}
+
 /** 简易模态：点按钮、点遮罩或 Escape 关闭。 */
 export function showDialog(opts: {
   title: string
@@ -24,9 +76,11 @@ export function showDialog(opts: {
     body.textContent = opts.body
     const footer = document.createElement('div')
     footer.className = 'modal-footer'
+    let releaseFocus: () => void = () => {}
     const finish = (id: string | null) => {
       document.removeEventListener('keydown', onKey)
       backdrop.remove()
+      releaseFocus()
       resolve(id)
     }
     const onKey = (e: KeyboardEvent) => {
@@ -46,6 +100,7 @@ export function showDialog(opts: {
       footer.appendChild(btn)
     }
     card.append(header, body, footer)
+    prepareDialog(card, h)
     backdrop.appendChild(card)
     backdrop.addEventListener('click', (e) => {
       if (e.target === backdrop) finish(null)
@@ -57,7 +112,7 @@ export function showDialog(opts: {
     const buttons = [...footer.querySelectorAll<HTMLButtonElement>('button')]
     const safe = (b: HTMLButtonElement) => !b.classList.contains('btn-danger')
     const initial = buttons.find(safe) ?? buttons[0]
-    initial?.focus()
+    releaseFocus = trapDialogFocus(card, initial)
   })
 }
 
@@ -91,12 +146,15 @@ export function showPrompt(opts: { title: string; value: string }): Promise<stri
     input.className = 'dialog-input'
     input.value = opts.value
     input.spellcheck = false
+    input.setAttribute('aria-label', opts.title)
+    let releaseFocus: () => void = () => {}
     let done = false
     const finish = (v: string | null) => {
       if (done) return
       done = true
       document.removeEventListener('keydown', onKey)
       backdrop.remove()
+      releaseFocus()
       resolve(v)
     }
     const onKey = (e: KeyboardEvent) => {
@@ -125,16 +183,15 @@ export function showPrompt(opts: { title: string; value: string }): Promise<stri
     okBtn.addEventListener('click', () => finish(input.value))
     footer.append(cancelBtn, okBtn)
     card.append(header, input, footer)
+    prepareDialog(card, h)
     backdrop.appendChild(card)
     backdrop.addEventListener('click', (e) => {
       if (e.target === backdrop) finish(null)
     })
     document.addEventListener('keydown', onKey)
     document.body.appendChild(backdrop)
-    requestAnimationFrame(() => {
-      input.focus()
-      input.select()
-    })
+    releaseFocus = trapDialogFocus(card, input)
+    requestAnimationFrame(() => input.select())
   })
 }
 
