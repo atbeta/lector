@@ -4,8 +4,8 @@
 //   1. 预览卡自己带 data-reading-theme —— 卡片上的纸墨、字体、排版性格都来自
 //      reading-themes.css 里那条主题规则，不是另画一张示意图。卡上是什么样，
 //      选中后正文就是什么样，两者不可能对不上。
-//   2. 卡片显示「规格行」（字号/行距/栏宽的数字），因为阅读排版这件事，
-//      用户能感知的就是这几个数字在变。
+//   2. 卡片排一段真实短正文：字体、行距与「书」的首行缩进可直接比较；
+//      规格数字只在当前选中的卡上出现，不让六组参数盖过阅读感受。
 //   3. 选中且被逐项微调过时打「已微调」标记：不偷偷把用户改过的数值说成主题值。
 
 import {
@@ -18,16 +18,26 @@ import {
 import { getLocale, t } from './i18n.ts'
 import { Segmented } from './ui.ts'
 
-/** 主题卡上的样例行：一张卡要能同时看出标题、正文、链接、行内码、等宽。 */
+/** 卡片里直接排一段短正文，才能看见字体、行距与首行缩进。 */
 interface SampleLine {
   head: string
-  body: string
   link: string
   code: string
+  paragraph: string
 }
 const SAMPLE: { zh: SampleLine; en: SampleLine } = {
-  zh: { head: '标题', body: '正文 Aa', link: '链接', code: 'code' },
-  en: { head: 'Title', body: 'Body Aa', link: 'link', code: 'code' },
+  zh: {
+    head: '标题',
+    link: '链接',
+    code: 'code',
+    paragraph: '正文 Aa · 阅读不是扫过文字，而是让内容慢慢留下来。',
+  },
+  en: {
+    head: 'Title',
+    link: 'link',
+    code: 'code',
+    paragraph: 'Body Aa · Reading is more than scanning words; it is letting the content settle in.',
+  },
 }
 
 function pick<T>(v: { zh: T; en: T }): T {
@@ -56,20 +66,22 @@ export function themeCard(
   // 所以这里不能读 CSS 变量，只能按主题标定的 fontFamily 直接指定。
   const serif = theme.preset.fontFamily === 'serif'
   card.style.fontFamily = serif ? 'var(--font-serif)' : 'var(--font-sans)'
-  // 不带 title 提示：卡面上已经印着名称与一句话介绍，tooltip 只会复读一遍
+  card.style.setProperty('--preview-line-height', String(theme.preset.lineHeight))
+  // 卡面已有名称与真实样张，不再用 tooltip 复读。
 
   const sample = document.createElement('span')
   sample.className = 'theme-preview-sample'
   const s = pick(SAMPLE)
   const head = document.createElement('b')
   head.textContent = s.head
-  const body = document.createElement('span')
-  body.textContent = s.body
   const link = document.createElement('i')
   link.textContent = s.link
   const code = document.createElement('code')
   code.textContent = s.code
-  sample.append(head, body, link, code)
+  sample.append(head, link, code)
+  const paragraph = document.createElement('span')
+  paragraph.className = 'theme-preview-paragraph'
+  paragraph.textContent = s.paragraph
 
   const nameRow = document.createElement('span')
   nameRow.className = 'theme-preview-name'
@@ -78,10 +90,7 @@ export function themeCard(
   const en = document.createElement('span')
   en.className = 'theme-preview-en'
   en.textContent = theme.id === 'default' ? '' : theme.name.en
-  const tagline = document.createElement('span')
-  tagline.className = 'theme-preview-tagline'
-  tagline.textContent = pick(theme.tagline)
-  nameRow.append(name, en, tagline)
+  nameRow.append(name, en)
   if (tweaked) {
     const badge = document.createElement('span')
     badge.className = 'theme-preview-badge'
@@ -94,7 +103,7 @@ export function themeCard(
   spec.className = 'theme-preview-spec'
   spec.textContent = pick(theme.spec)
 
-  card.append(sample, nameRow, spec)
+  card.append(sample, paragraph, nameRow, spec)
   card.addEventListener('click', () => onPick(id))
   return card
 }
@@ -133,6 +142,7 @@ export function appearanceControls(
       ],
       opts.onThemeMode,
     )
+    seg.root.setAttribute('aria-label', t('theme'))
     modeRow.append(modeLabel, seg.root)
     wrap.appendChild(modeRow)
 

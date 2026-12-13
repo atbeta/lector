@@ -464,7 +464,7 @@ html[data-theme='dark'] [data-reading-theme='sepia'] {
   border-color: rgb(var(--primary));
   box-shadow: 0 0 0 1px rgb(var(--primary));
 }
-/* 样例行：一张卡要能同时看出标题（粗）、正文、链接（主色）、行内码（等宽底） */
+/* 样例行 + 短正文：标题、链接、行内码之外，还能看出行距与首行缩进。 */
 .theme-preview-sample {
   display: flex;
   align-items: baseline;
@@ -493,6 +493,18 @@ html[data-theme='dark'] [data-reading-theme='sepia'] {
   background: rgb(var(--muted));
   color: rgb(var(--foreground));
 }
+.theme-preview-paragraph {
+  display: block;
+  margin: 0 0 8px;
+  color: rgb(var(--muted-foreground));
+  font-size: 12px;
+  line-height: var(--preview-line-height, 1.75);
+  overflow-wrap: break-word;
+}
+[data-reading-theme='book'] .theme-preview-paragraph {
+  text-indent: 2em;
+  text-align: justify;
+}
 .theme-preview-name {
   display: flex;
   align-items: baseline;
@@ -509,15 +521,6 @@ html[data-theme='dark'] [data-reading-theme='sepia'] {
   letter-spacing: 0.01em;
   white-space: nowrap;
 }
-.theme-preview-tagline {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-size: var(--text-2xs);
-  color: rgb(var(--muted-foreground));
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .theme-preview-badge {
   margin-left: auto;
   padding: 0 5px;
@@ -529,9 +532,13 @@ html[data-theme='dark'] [data-reading-theme='sepia'] {
   white-space: nowrap;
 }
 .theme-preview-spec {
+  display: block;
+  min-height: 18px;
   margin-top: 4px;
   font-size: var(--text-2xs);
   line-height: 1.5;
   color: rgb(var(--subtle-foreground));
   font-variant-numeric: tabular-nums;
+  visibility: hidden;
 }
+.theme-preview[aria-pressed='true'] .theme-preview-spec { visibility: visible; }
