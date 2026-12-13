@@ -524,7 +524,7 @@ const summary = {
   //
   // 旧行为是「放不下就变成覆盖正文的抽屉」，实测这是最差的一种：为了看一眼目录，
   // 代价是刚读到的那段被挡住——阅读器里正文是主角。
-  // 现行规则：要么停靠（和正文一起挤，正文列本来就有 max-width），要么收起，
+  // 现行规则：空间够时停靠，紧凑窗口自动收起；任何宽度都不覆盖正文。
   // 任何宽度下都不得盖住正文。
   await page.setViewportSize({ width: 900, height: 720 })
   await page.waitForTimeout(420)
@@ -534,6 +534,18 @@ const summary = {
   } else {
     note('info', `窄窗口（900px）侧栏形态：${narrow.mode}（不允许浮层，只能是停靠或收起）`)
   }
+
+  // 紧凑布局先把宽度还给正文；不能为了保一条侧栏把文件名挤成单字。
+  await page.setViewportSize({ width: 760, height: 720 })
+  await page.waitForTimeout(420)
+  const compact = await page.evaluate(() => ({
+    mode: document.documentElement.classList.contains('sidebar-docked') ? 'docked' : 'hidden',
+    titleW: Math.round(document.querySelector('.titlebar-title')?.getBoundingClientRect().width ?? 0),
+    contentW: Math.round(document.getElementById('content')?.getBoundingClientRect().width ?? 0),
+  }))
+  if (compact.mode !== 'hidden') note('error', `760px 下大纲仍占着正文宽度：${JSON.stringify(compact)}`)
+  if (compact.titleW < 60) note('error', `760px 下文件名只剩 ${compact.titleW}px（应自动收起大纲）`)
+  if (compact.contentW !== 760) note('error', `自动收起大纲后正文没有吃回窗口宽度：${compact.contentW}`)
   await page.setViewportSize({ width: 1200, height: 820 })
   await page.waitForTimeout(300)
 
@@ -564,6 +576,13 @@ const summary = {
       if (geo.doc > 0 || geo.bar > 0) {
         bad.push(`${w}px 溢出 ${Math.max(geo.doc, geo.bar)}（band-inset ${geo.inset}）`)
       }
+    }
+    const tinyTitle = await page.evaluate(() => ({
+      title: getComputedStyle(document.querySelector('.titlebar-title')).display,
+      more: document.querySelector('#file-more-btn').getBoundingClientRect().width > 0,
+    }))
+    if (tinyTitle.title !== 'none' || !tinyTitle.more) {
+      note('error', `480px 下应完整收起标题但保留文件菜单：${JSON.stringify(tinyTitle)}`)
     }
     if (bad.length) {
       note('error', `极窄窗口下顶栏装不下自己的控件：${bad.join('；')}`)
@@ -931,9 +950,8 @@ const summary = {
       }
     })
     if (modeUi.count !== 3) note('error', `视图模式控件有 ${modeUi.count} 档（期望 3：阅读/编辑/源码）`)
-    // 三档「只要图标」是产品决定（顶栏更干净），所以不再要求文字标签；
-    // 但纯图标意味着**可访问名必须存在**——既没文字又没 aria-label 的控件，
-    // 读屏与悬浮提示双失，那是真缺陷，不是风格。
+    // 宽窗口显示文字，窄窗口收为图标；两种形态都保留完整 aria-label。
+    if (modeUi.labels.some((n) => !n.trim())) note('error', `视图模式缺少文字标签：${JSON.stringify(modeUi.labels)}`)
     if (modeUi.icons.some((n) => n === 0)) note('error', `视图模式有档位没有图标：${JSON.stringify(modeUi.icons)}`)
     if (modeUi.names.some((n) => !n.trim())) note('error', `视图模式有档位没有可访问名（aria-label）：${JSON.stringify(modeUi.names)}`)
     if (modeUi.activeCount !== 1) note('error', `视图模式同时有 ${modeUi.activeCount} 档处于选中态`)
@@ -1266,6 +1284,37 @@ const summary = {
     )
     await setMode('edit')
 
+    // 表格草稿：Esc 取消，「完成」才提交。按钮语义与键盘预期必须一致。
+    {
+      await page.locator(`${tableSel} .table-wrap`).click()
+      await page.waitForSelector('.table-editor-card')
+      await page.waitForFunction(() => document.querySelector('.table-editor-card')?.contains(document.activeElement))
+      const tableDialog = await page.evaluate(() => ({
+        role: document.querySelector('.table-editor-card')?.getAttribute('role'),
+        title: document.querySelector('.table-editor-card')?.getAttribute('aria-labelledby'),
+        focusInside: document.querySelector('.table-editor-card')?.contains(document.activeElement),
+      }))
+      if (tableDialog.role !== 'dialog' || !tableDialog.title || !tableDialog.focusInside) {
+        note('error', `表格弹窗缺少对话框语义或初始焦点：${JSON.stringify(tableDialog)}`)
+      }
+      const marker = '取消时不应提交'
+      await page.locator('.table-editor-grid textarea').first().fill(marker)
+      await page.keyboard.press('Escape')
+      await page.waitForTimeout(250)
+      const cancelled = await page.locator(tableSel).innerText()
+      if (cancelled.includes(marker)) note('error', '表格按 Esc 后草稿仍被写回（取消与完成语义反了）')
+
+      await page.locator(`${tableSel} .table-wrap`).click()
+      await page.waitForSelector('.table-editor-card')
+      await page.locator('.table-editor-grid textarea').first().fill(marker)
+      await page.locator('.table-editor-card .btn-primary').click()
+      await page.waitForTimeout(300)
+      const committed = await page.locator(tableSel).innerText()
+      if (!committed.includes(marker)) note('error', '表格点「完成」后没有提交网格草稿')
+      await page.keyboard.press(`${MOD}+z`)
+      await page.waitForTimeout(300)
+    }
+
     // ── 源码档：整篇一份编辑器。删几个字再撤销，历史跨过原来的块界。
     {
       await setMode('source')
@@ -1477,9 +1526,21 @@ const summary = {
     await openPop()
     await page.waitForTimeout(300)
     const cards = await page.evaluate(() => document.querySelectorAll('.theme-preview').length)
+    const samples = await page.evaluate(() => ({
+      paragraphs: document.querySelectorAll('.theme-preview-paragraph').length,
+      visibleSpecs: [...document.querySelectorAll('.theme-preview-spec')].filter(
+        (el) => getComputedStyle(el).visibility === 'visible',
+      ).length,
+      bookIndent: getComputedStyle(
+        document.querySelector('.theme-preview[data-reading-theme="book"] .theme-preview-paragraph'),
+      ).textIndent,
+    }))
     await closePop()
     await page.waitForTimeout(200)
     if (cards < 6) note('error', `阅读主题画廊只有 ${cards} 张卡（期望 ≥6：默认 + 新增 5 款）`)
+    if (samples.paragraphs !== cards) note('error', `主题卡缺少真实短正文样张：${samples.paragraphs}/${cards}`)
+    if (samples.visibleSpecs !== 1) note('error', `主题规格应只在当前卡显示，实际 ${samples.visibleSpecs} 份`)
+    if (samples.bookIndent === '0px') note('error', '「书」主题样张没有首行缩进，预览与真实排版不一致')
 
     const before = await page.evaluate(() => getComputedStyle(document.body).backgroundColor)
     const manual = await pick('manual')
@@ -1600,6 +1661,9 @@ const summary = {
   }
   if (!/\d/.test(docked.statusText)) {
     note('error', `状态行没有数字：${JSON.stringify(docked.statusText)}`)
+  }
+  if (/字符|小节|\d+ 行/.test(docked.statusText)) {
+    note('error', `阅读档状态行仍堆着低优先级统计：${JSON.stringify(docked.statusText)}`)
   }
   note('info', `状态行：${docked.statusText}`)
   summary.shellAt1200 = reopened
@@ -2115,6 +2179,33 @@ const summary = {
   {
     await page.click('#settings-btn')
     await page.waitForTimeout(400)
+    const dialogA11y = await page.evaluate(() => {
+      const card = document.querySelector('.settings-card')
+      const titleId = card?.getAttribute('aria-labelledby') ?? ''
+      return {
+        role: card?.getAttribute('role'),
+        modal: card?.getAttribute('aria-modal'),
+        title: !!document.getElementById(titleId),
+        focusInside: card?.contains(document.activeElement),
+        controlsNamed: [...card.querySelectorAll('[role="switch"], [role="slider"]')].every(
+          (el) => !!el.getAttribute('aria-labelledby'),
+        ),
+      }
+    })
+    if (
+      dialogA11y.role !== 'dialog' ||
+      dialogA11y.modal !== 'true' ||
+      !dialogA11y.title ||
+      !dialogA11y.focusInside ||
+      !dialogA11y.controlsNamed
+    ) {
+      note('error', `设置弹窗语义 / 焦点 / 控件名称不完整：${JSON.stringify(dialogA11y)}`)
+    }
+    await page.locator('.settings-footer .btn-primary').focus()
+    await page.keyboard.press('Tab')
+    const cycled = await page.evaluate(() => document.activeElement?.classList.contains('settings-search'))
+    if (!cycled) note('error', '设置弹窗最后一个控件按 Tab 后没有循环回第一个控件')
+    await page.keyboard.press('Shift+Tab')
     const zoomRow = await page.evaluate(() => {
       const row = [...document.querySelectorAll('.settings-row.cell')].find(
         (r) => (r.textContent ?? '').includes('界面缩放') || (r.textContent ?? '').includes('Interface zoom'),
