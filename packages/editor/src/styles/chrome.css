@@ -70,8 +70,8 @@
  * 三档常驻 + 当前档常亮。放在右侧操作区里，因为它是「这块屏幕现在是什么」，
  * 和旁边的图标按钮是同一类东西（控制），而左侧留给文件动作（打开 / 保存）。
  *
- * 只放图标，名字在悬停层。三枚必须落在同一根轴上：书本（阅读）/ 铅笔（编辑）/
- * 带行的文档（原文）。眼睛说的是预览，尖括号说的是代码，都对不上这三档。 */
+ * 宽窗口显示图标与名字，窄窗口只留图标。三枚落在同一根轴上：
+ * 书本（阅读）/ 铅笔（编辑）/ 代码（原文）。 */
 .mode-switch {
   display: flex;
   align-items: center;
@@ -108,6 +108,11 @@
 .mode-opt:hover { color: rgb(var(--foreground)); }
 .mode-opt-icon { display: inline-flex; align-items: center; }
 .mode-opt-icon svg { display: block; }
+.mode-opt-label { display: none; }
+@media (min-width: 1280px) {
+  .mode-opt { gap: 5px; }
+  .mode-opt-label { display: inline; }
+}
 /* 选中档：抬成纸面（比容器亮一档）+ 发丝边 + 主色墨。
    三档平级：阅读是默认态，但「当前选中」仍要一眼认出来——只给后两档上色
    会让最左边那档看起来像没按下。 */
@@ -264,6 +269,8 @@ html[data-shell='macos'] .titlebar-center {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* 极窄时只保留文件菜单，不让标题缩成没有辨识度的单字。 */
+#titlebar.title-too-narrow .titlebar-title { display: none; }
 .titlebar-title[data-untitled='true'] {
   font-weight: 400;
   color: rgb(var(--subtle-foreground));

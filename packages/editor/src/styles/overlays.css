@@ -247,6 +247,7 @@ html.lightbox-open #content { overflow: hidden; }
   display: grid;
   place-items: center;
   padding: 24px;
+  overscroll-behavior: contain;
   background: rgb(var(--overlay) / var(--overlay-alpha));
   /* 平的压暗，不虚化。虚化掉了才能和卡片同步淡入；
      字还留在后面，只是被压暗，不像整页突然磨砂。 */
@@ -348,7 +349,8 @@ html.lightbox-open #content { overflow: hidden; }
   z-index: 90;
   width: 520px;
   max-width: calc(100vw - 24px);
-  max-height: min(72vh, 620px);
+  max-height: min(80vh, 700px);
+  box-sizing: border-box;
   overflow-y: auto;
   padding: 14px 16px 16px;
   border-radius: var(--radius-xl);

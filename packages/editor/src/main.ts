@@ -59,7 +59,7 @@ const chrome: EditorChrome = createEditorChrome({
 })
 const contentEl = chrome.elements.contentEl
 
-// 侧栏 = 当前文档的目录。停靠/浮层两种形态由 sidebar.ts 按窗口宽度决定。
+// 侧栏 = 当前文档的目录；宽窗停靠，紧凑窗口自动收起，恢复宽度后还原。
 const sidebar = createSidebar({
   onToggle: (open) => {
     chrome.elements.outlineBtn.classList.toggle('active', open)

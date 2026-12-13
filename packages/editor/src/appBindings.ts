@@ -442,7 +442,7 @@ export function bindReadingEvents({
   )
   // 顶栏左侧与正文列对齐（窗口变化时自动重算；侧栏开合另见下方 onToggle）
   mountTitlebarInset()
-  // 窗口尺寸变化时重判侧栏该停靠还是浮层。
+  // 窗口尺寸变化时重判侧栏是否该为正文让位。
   // 用 rAF 折叠连续事件，避免拖拽窗口时每帧都重排。
   let resizeTick = false
   window.addEventListener(

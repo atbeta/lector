@@ -21,7 +21,7 @@ import type { DocumentSession } from './documentSession.ts'
 // 旧版是一个三态循环按钮，按钮上画的是「下一个模式」的图标，用户永远要猜
 // 「我现在在哪一档」；而且第三档叫「分屏」——屏幕上并没有第二条栏，
 // 名字在承诺一件不存在的事。名字与档位一起改掉：阅读 / 编辑 / 源码。
-// 顶栏只放图标，名字在悬停和读屏里：书本 / 铅笔 / 代码（<>）。
+// 宽窗口显示图标与名称，窄窗口只留图标；名字始终在悬停和读屏里。
 // 状态走 html[data-mode]——样式 / 点击 / 快捷键都只看这一个属性。
 // 快捷键：⌘1 / ⌘2 / ⌘3 直选，⌘E 循环。
 export type ViewMode = 'read' | 'edit' | 'source'
@@ -115,9 +115,7 @@ export function createEditorChrome({
 
   /**
    * 分段控件：三档常驻，当前档常亮。
-   *
-   * 只放图标。字在 tip 和 aria-label 里：常驻文字会和右侧图标按钮争宽度，
-   * 而这三枚（书本 / 铅笔 / 带行的文档）已经落在同一根轴上。
+   * 宽窗口直接写出模式名；空间不足时 CSS 收起文字，保留同一组图标。
    */
   function buildModeSwitch(): void {
     modeSwitchEl.replaceChildren()
@@ -134,7 +132,11 @@ export function createEditorChrome({
       const icon = document.createElement('span')
       icon.className = 'mode-opt-icon'
       icon.innerHTML = iconSvg(VIEW_ICON[m], 15)
-      btn.append(icon)
+      const label = document.createElement('span')
+      label.className = 'mode-opt-label'
+      label.textContent = viewLabel(m)
+      label.setAttribute('aria-hidden', 'true')
+      btn.append(icon, label)
       btn.addEventListener('click', () => setViewMode(m))
       modeSwitchEl.appendChild(btn)
     }
@@ -356,11 +358,23 @@ export function createEditorChrome({
     if (stats.words === 0) {
       statusRight.append(item(t('statEmpty')))
     } else {
-      statusRight.append(item(t('statWords', { n: formatCount(stats.words) })))
-      statusRight.append(item(t('statChars', { n: formatCount(stats.chars) })))
-      statusRight.append(item(t('statLines', { n: formatCount(stats.lines) })))
-      if (sections > 0) statusRight.append(item(t('statSections', { n: sections })))
-      if (minutes > 0) statusRight.append(item(t('statReading', { n: minutes })))
+      const fullStats = [
+        t('statWords', { n: formatCount(stats.words) }),
+        t('statChars', { n: formatCount(stats.chars) }),
+        t('statLines', { n: formatCount(stats.lines) }),
+        ...(sections > 0 ? [t('statSections', { n: sections })] : []),
+        ...(minutes > 0 ? [t('statReading', { n: minutes })] : []),
+      ].join(' · ')
+      const words = item(t('statWords', { n: formatCount(stats.words) }))
+      words.dataset.tip = fullStats
+      statusRight.append(words)
+      // 阅读档只留阅读相关读数；编辑/源码档用行数替代阅读时长。
+      // 完整统计仍挂在词数提示上，不在窄窗口里摆一长串低优先级数字。
+      if (viewMode === 'read') {
+        if (minutes > 0) statusRight.append(item(t('statReading', { n: minutes })))
+      } else {
+        statusRight.append(item(t('statLines', { n: formatCount(stats.lines) })))
+      }
     }
 
     // 状态行只写「这份文档现在什么状态」，并且整行贴在窗口右下角。
