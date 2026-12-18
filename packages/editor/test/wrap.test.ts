@@ -2,7 +2,7 @@
 // 所以把每个分支都钉一遍。
 
 import { describe, expect, test } from 'bun:test'
-import { expandFence, toggleWrap } from '../src/wrap.ts'
+import { expandFence, linkifyPastedUrl, toggleWrap } from '../src/wrap.ts'
 
 const w = (t: string, f: number, l: number, left: string, right?: string) =>
   toggleWrap(t, f, l, { left, right })
@@ -107,5 +107,33 @@ describe('代码围栏展开', () => {
   test('光标不在行尾 / 行内有内容 → 不处理', () => {
     expect(expandFence('```ts', 5, 0)).toBeNull()
     expect(expandFence('```', 1, 0)).toBeNull()
+  })
+})
+
+describe('选词粘贴 URL 自动成链', () => {
+  test('选中普通词粘贴 https URL → 包成 Markdown 链接', () => {
+    expect(linkifyPastedUrl('CommonMark', 'https://commonmark.org')).toBe('[CommonMark](https://commonmark.org)')
+    expect(linkifyPastedUrl('规范', '  http://example.com/a?x=1  ')).toBe('[规范](http://example.com/a?x=1)')
+  })
+
+  test('URL 含括号时用尖括号包裹目标，避免破坏语法', () => {
+    expect(linkifyPastedUrl('维基', 'https://en.wikipedia.org/wiki/Markdown_(markup)')).toBe(
+      '[维基](<https://en.wikipedia.org/wiki/Markdown_(markup)>)',
+    )
+  })
+
+  test('非 http(s) 协议 / 含空白 / 普通文本 → 交回常规粘贴', () => {
+    expect(linkifyPastedUrl('词', 'javascript:alert(1)')).toBeNull()
+    expect(linkifyPastedUrl('词', 'mailto:a@b.com')).toBeNull()
+    expect(linkifyPastedUrl('词', 'https://a.com https://b.com')).toBeNull()
+    expect(linkifyPastedUrl('词', '普通文字')).toBeNull()
+  })
+
+  test('选区为空 / 多行 / 含方括号 / 本身是 URL → 不误包', () => {
+    expect(linkifyPastedUrl('', 'https://a.com')).toBeNull()
+    expect(linkifyPastedUrl('   ', 'https://a.com')).toBeNull()
+    expect(linkifyPastedUrl('第一行\n第二行', 'https://a.com')).toBeNull()
+    expect(linkifyPastedUrl('[已有](https://old.com)', 'https://new.com')).toBeNull()
+    expect(linkifyPastedUrl('https://old.com', 'https://new.com')).toBeNull()
   })
 })

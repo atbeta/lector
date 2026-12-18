@@ -7,7 +7,7 @@ import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
 import { EditorState, Prec, type Extension } from '@codemirror/state'
 import { htmlToMarkdown } from '@lector/core'
-import { expandFence, toggleWrap } from './wrap.ts'
+import { expandFence, linkifyPastedUrl, toggleWrap } from './wrap.ts'
 import { toCmText } from './sourceText.ts'
 import { isMacLike } from './keys.ts'
 import { applyFindHits, clearFindHits, findHitField } from './cmFind.ts'
@@ -115,14 +115,29 @@ function pasteAsMarkdown(event: ClipboardEvent, view: EditorView, enabled: boole
   if (!enabled) return false
   const data = event.clipboardData
   if (!data) return false
+  const sel = view.state.selection.main
+  const plain = data.getData('text/plain')
+  // 选中文字粘贴 URL 优先于 HTML 转换：浏览器复制链接常顺带 text/html，但用户意图是给选词加链。
+  if (sel.from !== sel.to && plain) {
+    const selected = view.state.doc.sliceString(sel.from, sel.to)
+    const linked = linkifyPastedUrl(selected, plain)
+    if (linked) {
+      view.dispatch({
+        changes: { from: sel.from, to: sel.to, insert: linked },
+        selection: { anchor: sel.from + linked.length },
+        scrollIntoView: true,
+        userEvent: 'input.paste',
+      })
+      event.preventDefault()
+      return true
+    }
+  }
   const html = data.getData('text/html')
   if (!html) return false
   const markdown = htmlToMarkdown(html)
   if (!markdown) return false
-  const plain = data.getData('text/plain')
   // 转出来跟纯文本一模一样，说明这段 HTML 没有 Markdown 能表达的结构
   if (plain && sameIgnoringSpace(markdown, plain)) return false
-  const sel = view.state.selection.main
   view.dispatch({
     changes: { from: sel.from, to: sel.to, insert: markdown },
     selection: { anchor: sel.from + markdown.length },

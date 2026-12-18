@@ -161,3 +161,23 @@ export function expandFence(
   const insert = `\n${indent}\n${indent}\`\`\``
   return { text: text.slice(0, pos) + insert + text.slice(pos), cursor: pos + 1 + indent.length }
 }
+
+/**
+ * 选中文字时粘贴一个 http(s) URL，自动包成 `[文字](url)` 而不是把选中文字覆盖掉。
+ * 任一前提不成立（选区多行/本身就是链接/含方括号、粘贴内容不是合法单行 URL）都返回 null，
+ * 交回常规粘贴流程，绝不误改用户原文。
+ */
+export function linkifyPastedUrl(selected: string, pasted: string): string | null {
+  if (!selected || !selected.trim() || /[\r\n[\]]/.test(selected)) return null
+  if (/^https?:\/\//i.test(selected.trim())) return null
+  const url = pasted.trim()
+  if (!url || /\s/.test(url)) return null
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+  } catch {
+    return null
+  }
+  const dest = /[()]/.test(url) ? `<${url}>` : url
+  return `[${selected}](${dest})`
+}
