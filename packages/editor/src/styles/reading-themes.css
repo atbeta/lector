@@ -450,7 +450,7 @@ html[data-theme='dark'] [data-reading-theme='sepia'] {
   gap: 0;
   width: 100%;
   min-width: 0; /* 允许被网格压窄（见 .theme-grid 的注释） */
-  padding: 9px 12px;
+  padding: 8px 11px;
   border: 1px solid rgb(var(--border));
   border-radius: var(--radius-card);
   background: rgb(var(--paper));
@@ -469,7 +469,7 @@ html[data-theme='dark'] [data-reading-theme='sepia'] {
   display: flex;
   align-items: baseline;
   gap: 6px;
-  margin-bottom: 7px;
+  margin-bottom: 5px;
   min-width: 0;
   font-size: 15px;
   line-height: 1.35;
@@ -495,7 +495,7 @@ html[data-theme='dark'] [data-reading-theme='sepia'] {
 }
 .theme-preview-paragraph {
   display: block;
-  margin: 0 0 8px;
+  margin: 0 0 6px;
   color: rgb(var(--muted-foreground));
   font-size: 12px;
   line-height: var(--preview-line-height, 1.75);
@@ -509,6 +509,7 @@ html[data-theme='dark'] [data-reading-theme='sepia'] {
   display: flex;
   align-items: baseline;
   gap: 5px;
+  margin-top: auto;
   min-width: 0;
   font-size: var(--text-xs);
   color: rgb(var(--foreground));
@@ -533,12 +534,15 @@ html[data-theme='dark'] [data-reading-theme='sepia'] {
 }
 .theme-preview-spec {
   display: block;
-  min-height: 18px;
-  margin-top: 4px;
+  min-height: 17px;
+  margin-top: 2px;
   font-size: var(--text-2xs);
-  line-height: 1.5;
+  line-height: 1.4;
   color: rgb(var(--subtle-foreground));
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   visibility: hidden;
 }
 .theme-preview[aria-pressed='true'] .theme-preview-spec { visibility: visible; }

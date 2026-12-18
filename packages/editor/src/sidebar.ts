@@ -83,7 +83,8 @@ export function createSidebar(opts: { onToggle?: (open: boolean) => void } = {})
   const pref = readPref()
   let width = readWidthPref()
   let open = pref ?? window.innerWidth >= dockMin()
-  let autoCollapsed = false
+  let wasCompact = window.innerWidth < compactDockMin()
+  let autoCollapsed = open && wasCompact
 
   function applyWidth(w: number): void {
     width = clampW(w)
@@ -220,21 +221,17 @@ export function createSidebar(opts: { onToggle?: (open: boolean) => void } = {})
     writePref(open)
     apply()
     opts.onToggle?.(mode() === 'docked')
-
-  // 双 rAF：确保带 sidebar-boot 的首帧已经绘制完再恢复过渡。单 rAF 会在同一帧内
-  // 加类又删类，过渡抑制可能不生效，动画又回来了。
-  requestAnimationFrame(() => {
-    requestAnimationFrame(() => root.classList.remove('sidebar-boot'))
-  })
   }
 
   function sync(): void {
     const before = mode()
-    if (window.innerWidth < compactDockMin()) {
+    const isCompact = window.innerWidth < compactDockMin()
+    if (isCompact && !wasCompact) {
       if (open) autoCollapsed = true
-    } else {
+    } else if (!isCompact && wasCompact) {
       autoCollapsed = false
     }
+    wasCompact = isCompact
     apply()
     const after = mode()
     if (before !== after) opts.onToggle?.(after === 'docked')
@@ -242,7 +239,12 @@ export function createSidebar(opts: { onToggle?: (open: boolean) => void } = {})
 
   apply()
   // 初始状态也要通知一次，否则按钮的亮/灭与实际不符
-  opts.onToggle?.(open)
+  opts.onToggle?.(mode() === 'docked')
+  // 双 rAF：确保带 sidebar-boot 的首帧已经绘制完再恢复过渡。单 rAF 会在同一帧内
+  // 加类又删类，过渡抑制可能不生效，动画又回来了。
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => root.classList.remove('sidebar-boot'))
+  })
 
   return {
     el,

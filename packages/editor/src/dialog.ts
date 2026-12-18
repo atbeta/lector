@@ -3,6 +3,8 @@ import { t } from './i18n.ts'
 export type DialogAction = { id: string; label: string; primary?: boolean; danger?: boolean }
 
 let dialogTitleSeq = 0
+/** 叠层模态栈：只有栈顶弹窗接管 Tab，避免底层弹窗把焦点从上层确认框抢回去。 */
+const focusTrapStack: HTMLElement[] = []
 
 /** 所有模态卡共用的语义：角色、模态状态与可见标题关联。 */
 export function prepareDialog(card: HTMLElement, title: HTMLElement): void {
@@ -19,12 +21,13 @@ export function prepareDialog(card: HTMLElement, title: HTMLElement): void {
 export function trapDialogFocus(card: HTMLElement, initial?: HTMLElement | null): () => void {
   const restore = document.activeElement instanceof HTMLElement ? document.activeElement : null
   card.tabIndex = -1
+  focusTrapStack.push(card)
   const focusable = (): HTMLElement[] =>
     [...card.querySelectorAll<HTMLElement>(
       'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
     )].filter((el) => el.getClientRects().length > 0)
   const onKey = (e: KeyboardEvent) => {
-    if (e.key !== 'Tab') return
+    if (e.key !== 'Tab' || focusTrapStack[focusTrapStack.length - 1] !== card) return
     const items = focusable()
     if (items.length === 0) {
       e.preventDefault()
@@ -50,6 +53,8 @@ export function trapDialogFocus(card: HTMLElement, initial?: HTMLElement | null)
     disposed = true
     cancelAnimationFrame(frame)
     document.removeEventListener('keydown', onKey, true)
+    const idx = focusTrapStack.lastIndexOf(card)
+    if (idx !== -1) focusTrapStack.splice(idx, 1)
     if (restore?.isConnected) restore.focus({ preventScroll: true })
   }
 }

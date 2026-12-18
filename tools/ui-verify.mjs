@@ -512,6 +512,8 @@ const summary = {
   if (!docked.btnActive) note('error', '侧栏展开时顶栏大纲按钮没有点亮')
 
   // 2) 开合：点一次收起，正文应重新居中
+  const bootRemoved = await page.evaluate(() => !document.documentElement.classList.contains('sidebar-boot'))
+  if (!bootRemoved) note('error', '初始化首帧后 html.sidebar-boot 未移除，侧栏过渡会一直失效')
   await clickOutline()
   const closed = await shell()
   if (closed.mode !== 'hidden') note('error', '点击大纲按钮后侧栏没有收起')
@@ -577,12 +579,35 @@ const summary = {
         bad.push(`${w}px 溢出 ${Math.max(geo.doc, geo.bar)}（band-inset ${geo.inset}）`)
       }
     }
-    const tinyTitle = await page.evaluate(() => ({
-      title: getComputedStyle(document.querySelector('.titlebar-title')).display,
-      more: document.querySelector('#file-more-btn').getBoundingClientRect().width > 0,
-    }))
-    if (tinyTitle.title !== 'none' || !tinyTitle.more) {
-      note('error', `480px 下应完整收起标题但保留文件菜单：${JSON.stringify(tinyTitle)}`)
+    const tinyTitle = await page.evaluate(() => {
+      const btn = document.querySelector('#file-more-btn')
+      const r = btn.getBoundingClientRect()
+      const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)
+      return {
+        title: getComputedStyle(document.querySelector('.titlebar-title')).display,
+        centerH: Math.round(document.querySelector('.titlebar-center')?.getBoundingClientRect().height ?? 0),
+        more: r.width > 0 && r.height > 0,
+        clickable: !!hit?.closest('#file-more-btn'),
+      }
+    })
+    if (tinyTitle.title !== 'none' || !tinyTitle.more || tinyTitle.centerH <= 0 || !tinyTitle.clickable) {
+      note('error', `480px 下应完整收起标题并保持文件菜单可见可点：${JSON.stringify(tinyTitle)}`)
+    }
+    const winTitleKept = await page.evaluate(async () => {
+      const prev = document.documentElement.dataset.shell
+      document.documentElement.dataset.shell = 'windows'
+      window.dispatchEvent(new Event('lector:doc-changed'))
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      const hidden = document.getElementById('titlebar')?.classList.contains('title-too-narrow') ?? false
+      const display = getComputedStyle(document.querySelector('.titlebar-title')).display
+      if (prev === undefined) delete document.documentElement.dataset.shell
+      else document.documentElement.dataset.shell = prev
+      window.dispatchEvent(new Event('lector:doc-changed'))
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      return !hidden && display !== 'none'
+    })
+    if (!winTitleKept) {
+      note('error', 'Windows 顶栏左对齐不应命中 title-too-narrow 隐藏标题')
     }
     if (bad.length) {
       note('error', `极窄窗口下顶栏装不下自己的控件：${bad.join('；')}`)
@@ -1526,21 +1551,26 @@ const summary = {
     await openPop()
     await page.waitForTimeout(300)
     const cards = await page.evaluate(() => document.querySelectorAll('.theme-preview').length)
-    const samples = await page.evaluate(() => ({
-      paragraphs: document.querySelectorAll('.theme-preview-paragraph').length,
-      visibleSpecs: [...document.querySelectorAll('.theme-preview-spec')].filter(
-        (el) => getComputedStyle(el).visibility === 'visible',
-      ).length,
-      bookIndent: getComputedStyle(
-        document.querySelector('.theme-preview[data-reading-theme="book"] .theme-preview-paragraph'),
-      ).textIndent,
-    }))
+    const samples = await page.evaluate(() => {
+      const pop = document.querySelector('.appearance-pop')
+      return {
+        paragraphs: document.querySelectorAll('.theme-preview-paragraph').length,
+        visibleSpecs: [...document.querySelectorAll('.theme-preview-spec')].filter(
+          (el) => getComputedStyle(el).visibility === 'visible',
+        ).length,
+        bookIndent: getComputedStyle(
+          document.querySelector('.theme-preview[data-reading-theme="book"] .theme-preview-paragraph'),
+        ).textIndent,
+        clipped: pop ? pop.scrollHeight > pop.clientHeight + 2 : false,
+      }
+    })
     await closePop()
     await page.waitForTimeout(200)
     if (cards < 6) note('error', `阅读主题画廊只有 ${cards} 张卡（期望 ≥6：默认 + 新增 5 款）`)
     if (samples.paragraphs !== cards) note('error', `主题卡缺少真实短正文样张：${samples.paragraphs}/${cards}`)
     if (samples.visibleSpecs !== 1) note('error', `主题规格应只在当前卡显示，实际 ${samples.visibleSpecs} 份`)
     if (samples.bookIndent === '0px') note('error', '「书」主题样张没有首行缩进，预览与真实排版不一致')
+    if (samples.clipped) note('error', '820px 视口下外观浮层产生滚动裁切，底部快捷滑块未能完整露出')
 
     const before = await page.evaluate(() => getComputedStyle(document.body).backgroundColor)
     const manual = await pick('manual')

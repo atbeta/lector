@@ -269,8 +269,11 @@ html[data-shell='macos'] .titlebar-center {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* 极窄时只保留文件菜单，不让标题缩成没有辨识度的单字。 */
-#titlebar.title-too-narrow .titlebar-title { display: none; }
+/* 极窄时只保留文件菜单，不让标题缩成没有辨识度的单字。
+   隐藏标题后 .titlebar-more 切回静态流，避免 .titlebar-center 因仅剩绝对定位
+   子元素而高度塌成 0、把 ⋯ 按钮整个裁切掉。Windows 标题左对齐，不走居中夹取。 */
+html:not([data-shell='windows']) #titlebar.title-too-narrow .titlebar-title { display: none; }
+html:not([data-shell='windows']) #titlebar.title-too-narrow .titlebar-more { position: static; margin-left: 0; }
 .titlebar-title[data-untitled='true'] {
   font-weight: 400;
   color: rgb(var(--subtle-foreground));

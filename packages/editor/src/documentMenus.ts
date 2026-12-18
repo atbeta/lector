@@ -335,7 +335,7 @@ export function createDocumentMenus({
     // 导出全平台有入口：Windows 壳静默 PrintToPdf，macOS 壳 / 浏览器退系统打印
     // 对话框（自带「存为 PDF」），分发在 editorChrome 的 runExportPdf。
     items.push({ label: t('exportPdfTip'), run: () => void exportPdf() })
-    items.push(softBreaksMenuItem())
+    items.push({ ...softBreaksMenuItem(), separatorBefore: true })
     items.push(
       { separatorBefore: true, label: t('menuReveal'), run: () => void files.revealCurrent() },
       { label: t('menuCopyPath'), run: () => void copyText(path, t('menuCopied')) },
@@ -520,8 +520,8 @@ export function createDocumentMenus({
       },
       { separatorBefore: true, label: t('menuCopyAll'), run: () => void copyText(editor.allRawText(), t('menuCopied')) },
       { label: t('findAria'), hint: mod('F'), run: () => editor.openFind() },
-      softBreaksMenuItem(),
       { label: t('menuSelectAll'), hint: mod('A'), run: () => selectAllText() },
+      { ...softBreaksMenuItem(), separatorBefore: true },
     ]
   }
 

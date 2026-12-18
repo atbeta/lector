@@ -164,12 +164,14 @@ export function syncTitlebarInset(): void {
   const moreBtn = bar.querySelector<HTMLElement>('.titlebar-more')
   const moreFootprint = moreBtn ? moreBtn.getBoundingClientRect().width + 6 : 0
   const contentCenter = (textLeft + textRight) / 2
+  const winShell = document.documentElement.dataset.shell === 'windows'
   if (actionsG) {
     const actionsL = Math.round(actionsG.getBoundingClientRect().x)
     const maxW = Math.max(0, 2 * (actionsL - 14 - contentCenter - moreFootprint))
     bar.style.setProperty('--titlebar-title-max', `${Math.round(maxW)}px`)
     // 不足一个短文件名时完整收起标题，只留居中的文件菜单；不要露出半个字。
-    bar.classList.toggle('title-too-narrow', maxW < 96)
+    // Windows 标题左对齐不走居中夹取（见 chrome.css），不能按居中 maxW 隐藏它。
+    bar.classList.toggle('title-too-narrow', !winShell && maxW < 96)
   }
 
   // 顶栏导航的左边缘与正文共用一条竖线。状态行不在这条线上：
