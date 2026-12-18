@@ -53,6 +53,11 @@ function applyVars(s: EditorSettings) {
   root.setAttribute('data-reading-theme', s.readingTheme)
   // 代码行号：阅读态 gutter 的显隐走这个类（编辑态 CM 由 documentEditor 读设置）
   root.classList.toggle('code-ln-off', !s.codeLineNumbers)
+  // 软换行：mdastHtml 把段内 `\n` 原样留在 HTML 里，显示与否交给 CSS
+  // （reader.css 的 pre-line 规则）。阅读与导出分开挂类，打印时 html.printing
+  // 会让屏幕那条规则退场，两条互不干扰。
+  root.classList.toggle('soft-breaks-reading', s.preserveSoftBreaksReading)
+  root.classList.toggle('soft-breaks-export', s.preserveSoftBreaksExport)
   applyCustomCss(s.customCss ?? '')
 }
 

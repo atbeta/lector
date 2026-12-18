@@ -284,18 +284,16 @@ test('setLinkDefinitions 只在定义有变时报告变化', () => {
   expect(setLinkDefinitions(parseBlocks('[a][k]\n\n[k]: https://b.com\n'))).toBe(true)
 })
 
-// 软换行（源码单换行）在引用里保留、在段落里合并。
-// 引用是逐字摘录：「仓库 / 时间 / 环境」这种一条一行的片段，行结构属于内容；
-// 段落是散文，硬折行的长句（README / AGENTS / CHANGELOG 里成篇都是）必须合并，
-// 否则每一行都会变成半句断行。
-test('引用块里的软换行渲染成 <br />', () => {
+// 软换行（源码单换行）在所有块里都原样保留成 HTML 文本里的 `\n`；
+// 显示成换行还是空格由 CSS 的 white-space 决定（阅读/导出两个偏好，见 reader.css）。
+// 这样引用、列表、脚注和普通段落走同一条规则，不再按块类型特判。
+test('引用块里的软换行保留为文本换行', () => {
   const html = renderMd('> 仓库：abc\n> 时间：2026-11-11\n> 环境：npm run dev:debug')
   expect(html).toContain('<blockquote>')
-  expect(html).toContain('仓库：abc<br />时间：2026-11-11<br />环境：npm run dev:debug')
-  expect(html).not.toMatch(/仓库：abc\n/)
+  expect(html).toContain('仓库：abc\n时间：2026-11-11\n环境：npm run dev:debug')
 })
 
-test('普通段落里的软换行仍合并成空格（硬折行散文不能被拆开）', () => {
+test('普通段落里的软换行也保留为文本换行（默认显示由 CSS 合并）', () => {
   const html = renderMd('给 Windows 与 macOS 的 Markdown 编辑器。磁盘上的 .md 是唯一权威：打开即读，\n就地编辑，保存写回同一路径。')
   expect(html).not.toContain('<br />')
   expect(html).toContain('打开即读，\n就地编辑')
@@ -318,5 +316,6 @@ test('引用里的行内标记不因保留换行而破相', () => {
   const html = renderMd('> **粗**：说明\n> `code`：示例')
   expect(html).toContain('<strong>粗</strong>')
   expect(html).toContain('<code>code</code>')
-  expect(html).toContain('<br />')
+  expect(html).toContain('说明\n')
+  expect(html).not.toContain('<br />')
 })

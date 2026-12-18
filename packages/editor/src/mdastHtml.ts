@@ -333,28 +333,7 @@ function wrapInlineHtml(tag: string, inner: string): string {
   return `<${tag} class="html-${tag}">${inner}</${tag}>`
 }
 
-/**
- * 把 soft break（源码里的单个换行）保留成 `<br />`。
- *
- * 只在**引用块**里为 true。CommonMark 规定 soft break 两侧按空格处理，所以段落里
- * 三行连续的正文要合并成一行——那是散文的折行，属于排版，不是内容。而引用是
- * 逐字摘录：用户贴的反而是「仓库 / 时间 / 环境」这种一条一行的结构化片段，行结构
- * 本身就是内容的一部分，合并掉就把三条信息糊成一句了。
- *
- * 这一条不做成全局开关：仓库自己的 README / AGENTS / CHANGELOG 全是硬折行的散文
- * （实测 112 处），全局保留换行会把它们全变成参差不齐的半句断行。反过来只看
- * 引用，CHANGELOG 顶部那个三行英文 note 也确实该分三行——它本来就是三行。
- *
- * 硬换行（行尾两个空格或反斜杠）不走这里：mdast 已经给成 `break` 节点，
- * 在段落里也照常渲染 `<br />`。
- */
-function textWithSoftBreaks(value: string, keepBreaks: boolean): string {
-  if (!keepBreaks) return presentEmojiShortcodes(esc(value))
-  // 逐行过一遍 emoji 短代码，免得 `:name:` 被换行切开后漏替换；再按行拼回。
-  return value.split('\n').map((line) => presentEmojiShortcodes(esc(line))).join('<br />')
-}
-
-function inline(children: Node[] | undefined, keepBreaks = false): string {
+function inline(children: Node[] | undefined): string {
   if (!children) return ''
   // 白名单行内标签（kbd/sub/sup/u/mark）被 micromark 拆成「开标签/文本/闭标签」
   // 三个节点——这里跨节点配对包裹；br / 白名单 <img> 直接放行；其余转义降级。
@@ -395,7 +374,7 @@ function inline(children: Node[] | undefined, keepBreaks = false): string {
       out.push(`<code>${esc(v)}</code>`)
       continue
     }
-    out.push(inlineNode(c, keepBreaks))
+    out.push(inlineNode(c))
   }
   // 未配对的开标签：占位还原为转义源码
   for (const p of pending) out[p.outIndex] = `<code>${esc(p.raw)}</code>`
@@ -413,22 +392,26 @@ export function safeHref(url: string): string | null {
   return null
 }
 
-function inlineNode(n: Node, keepBreaks = false): string {
+function inlineNode(n: Node): string {
   switch (n.type) {
     case 'text':
-      return textWithSoftBreaks(n.value ?? '', keepBreaks)
+      // 软换行（段内单个换行）在 mdast 里就是 text 里的 `\n`。这里原样保留进
+      // HTML，显示与否交给 CSS 的 white-space（settings → preserveSoftBreaks*，
+      // 规则在 reader.css）。这样切偏好不用重渲染，阅读与导出也能各管各的。
+      // 硬换行（行尾两空格/反斜杠）是 mdast 的 `break` 节点，下面固定输出 <br />。
+      return presentEmojiShortcodes(esc(n.value ?? ''))
     case 'emphasis':
-      return `<em>${inline(n.children, keepBreaks)}</em>`
+      return `<em>${inline(n.children)}</em>`
     case 'strong':
-      return `<strong>${inline(n.children, keepBreaks)}</strong>`
+      return `<strong>${inline(n.children)}</strong>`
     case 'delete':
-      return `<del>${inline(n.children, keepBreaks)}</del>`
+      return `<del>${inline(n.children)}</del>`
     case 'inlineCode':
       return `<code>${esc(n.value ?? '')}</code>`
     case 'link': {
       const href = safeHref(n.url ?? '')
-      if (!href) return `<span>${inline(n.children, keepBreaks)}</span>`
-      return `<a href="${esc(href)}"${n.title ? ` data-tip="${esc(n.title)}"` : ''}>${inline(n.children, keepBreaks)}</a>`
+      if (!href) return `<span>${inline(n.children)}</span>`
+      return `<a href="${esc(href)}"${n.title ? ` data-tip="${esc(n.title)}"` : ''}>${inline(n.children)}</a>`
     }
     case 'image': {
       const rawUrl = n.url ?? ''
@@ -443,11 +426,8 @@ function inlineNode(n: Node, keepBreaks = false): string {
     case 'linkReference': {
       // 找不到定义（定义块被删/改名后尚未重解析）时还原成源码，不能把正文吞掉
       const def = linkDefinitions.get(n.identifier ?? '')
-      if (!def) return `[${inline(n.children, keepBreaks)}]${referenceSuffix(n)}`
-      return inlineNode(
-        { type: 'link', url: def.url, title: def.title, children: n.children ?? [] },
-        keepBreaks,
-      )
+      if (!def) return `[${inline(n.children)}]${referenceSuffix(n)}`
+      return inlineNode({ type: 'link', url: def.url, title: def.title, children: n.children ?? [] })
     }
     case 'imageReference': {
       const def = linkDefinitions.get(n.identifier ?? '')
@@ -484,8 +464,8 @@ function inlineNode(n: Node, keepBreaks = false): string {
     case 'mark':
       // ==高亮==（pandoc mark 扩展）。关掉时原样吐回定界符（见 setMarkHighlight）。
       return markHighlight
-        ? `<mark class="html-mark">${inline(n.children, keepBreaks)}</mark>`
-        : `==${inline(n.children, keepBreaks)}==`
+        ? `<mark class="html-mark">${inline(n.children)}</mark>`
+        : `==${inline(n.children)}==`
     case 'html': {
       // 行内 HTML：白名单内「无属性、无嵌套标签」的简单元素原样渲染，
       // 其余转义降级为原文（红线：预览不执行任意 HTML）
@@ -527,7 +507,7 @@ function renderInlineMarkdown(text: string): string {
   return (p.children ?? []).map((c) => inlineNode(c)).join('')
 }
 
-function listItems(list: Node, keepBreaks = false): string {
+function listItems(list: Node): string {
   const items = (list.children ?? []).map((item: Node) => {
     const task = item.checked !== undefined && item.checked !== null
     // 复选框不再是「只读装饰」：预览里点一下直接切换勾选（点击由 main.ts 拦下
@@ -537,7 +517,7 @@ function listItems(list: Node, keepBreaks = false): string {
       ? `<input type="checkbox" tabindex="-1"${item.checked ? ' checked' : ''} /> `
       : ''
     // listItem 的 children 通常是 paragraph 或嵌套 list
-    const body = (item.children ?? []).map((c) => blockToHtml(c, keepBreaks)).join('')
+    const body = (item.children ?? []).map((c) => blockToHtml(c)).join('')
     // 任务项正文包一层 .task-label：已完成态给它加删除线即可，不必把整行压暗
     // （压暗会读成「禁用」，而未完成反而最亮，层级就反了）。
     // 这里必须是 div 不能是 span：body 里是 <p>，把块级塞进行内元素属于非法嵌套，
@@ -649,29 +629,20 @@ function inlineText(v: string): string {
     })
 }
 
-/**
- * `keepBreaks` 只由 blockquote 向下传：引用里的软换行要保留成 `<br />`
- * （理由见 textWithSoftBreaks）。段落、列表、标题、表格一律维持 CommonMark
- * 的「软换行当空格」——仓库里成篇硬折行的散文（README / AGENTS / CHANGELOG，
- * 实测 112 处）靠的就是这条，全局保留会把它们拆成参差不齐的半句断行。
- */
-function blockToHtml(n: Node, keepBreaks = false): string {
+function blockToHtml(n: Node): string {
   switch (n.type) {
     case 'paragraph':
-      return `<p>${inline(n.children, keepBreaks)}</p>`
+      return `<p>${inline(n.children)}</p>`
     case 'heading': {
       const h = Math.min(6, Math.max(1, n.depth ?? 1))
-      return `<h${h}>${inline(n.children, keepBreaks)}</h${h}>`
+      return `<h${h}>${inline(n.children)}</h${h}>`
     }
     case 'list': {
       const tag = n.ordered ? 'ol' : 'ul'
-      return `<${tag}>${listItems(n, keepBreaks)}</${tag}>`
+      return `<${tag}>${listItems(n)}</${tag}>`
     }
-    case 'blockquote': {
-      // 往下传 true：引用内部（含引用里嵌的段落、列表）的软换行都保留。
-      const body = (n.children ?? []).map((c) => blockToHtml(c, true)).join('')
-      return `<blockquote>${body}</blockquote>`
-    }
+    case 'blockquote':
+      return `<blockquote>${(n.children ?? []).map((c) => blockToHtml(c)).join('')}</blockquote>`
     case 'code': {
       // 高亮只改显示，不改源码：token 由 highlightCode 转义后包 span。
       // 行号 gutter：多行块才挂（单行标行号没有意义）；显隐由根类
@@ -747,7 +718,7 @@ function blockToHtml(n: Node, keepBreaks = false): string {
       // 自动布局还会把它排到第二行第一列（0.27.2 截图里的丑态）。
       const fid = esc(n.identifier ?? n.label ?? '')
       const body = (n.children ?? [])
-        .map((c) => (c.type === 'paragraph' ? inline(c.children, keepBreaks) : blockToHtml(c, keepBreaks)))
+        .map((c) => (c.type === 'paragraph' ? inline(c.children) : blockToHtml(c)))
         .join('')
       return `<div class="footnote-definition" id="fn-${fid}"><span class="footnote-definition-anchor">${esc(n.label ?? n.identifier ?? '')}</span><div class="footnote-definition-body">${body}<a class="footnote-backref" href="#fnref-${fid}" aria-label="${esc(t('footnoteBack'))}">${iconSvg('backref', 12)}</a></div></div>`
     }

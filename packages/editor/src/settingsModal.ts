@@ -370,6 +370,27 @@ export function openSettingsModal(onClose?: () => void) {
       Switch(getSettings().emojiShortcodes, (v) => apply((s) => ({ ...s, emojiShortcodes: v }))),
     ),
   )
+  // 空白与换行：Typora 同款地把「屏幕阅读」与「导出/打印」分开——
+  // 前者决定读起来顺不顺，后者决定导出件是否遵守 CommonMark 的可移植语义。
+  markdown.appendChild(groupLabel(t('whitespaceLineBreaks')))
+  markdown.appendChild(
+    row(
+      t('softBreaksReading'),
+      Switch(getSettings().preserveSoftBreaksReading, (v) =>
+        apply((s) => ({ ...s, preserveSoftBreaksReading: v })),
+      ),
+      t('softBreaksReadingHint'),
+    ),
+  )
+  markdown.appendChild(
+    row(
+      t('softBreaksExport'),
+      Switch(getSettings().preserveSoftBreaksExport, (v) =>
+        apply((s) => ({ ...s, preserveSoftBreaksExport: v })),
+      ),
+      t('softBreaksExportHint'),
+    ),
+  )
   markdown.appendChild(groupLabel(t('settingsGroupCodeBlocks')))
   markdown.appendChild(
     row(

@@ -18,6 +18,15 @@
 .reading-prose > * + * { margin-top: 0.7em; }
 .reading-prose p { text-wrap: pretty; }
 
+/* 段内单个换行（soft break）：mdastHtml 把 text 里的 \n 原样留在 HTML 里，
+   默认由浏览器折成空格（CommonMark 语义）；打开「保留软换行」时用 pre-line
+   让它真的换行。pre-line 只保留换行，连续空格仍折叠。阅读与导出各有一条：
+   打印时 html.printing 生效，所以屏幕规则带 :not(.printing)，两边互不干扰。 */
+html.soft-breaks-reading:not(.printing) .reading-prose :where(p, h1, h2, h3, h4, h5, h6, summary, .footnote-definition-body),
+html.printing.soft-breaks-export .reading-prose :where(p, h1, h2, h3, h4, h5, h6, summary, .footnote-definition-body) {
+  white-space: pre-line;
+}
+
 /* 标题：字重分级 + 字距分级。逐级放松，读起来才有层级，而不是「都加粗」。
  *
  * 字距方向与拉丁排版**相反**，这是有意的：

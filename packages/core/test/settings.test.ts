@@ -82,6 +82,19 @@ describe('settings schema', () => {
     expect(normalizeSettings({ math: 'no' as unknown as boolean }).math).toBe(true)
   })
 
+  test('软换行偏好：阅读默认保留、导出默认合并，非法类型回退', () => {
+    expect(DEFAULT_SETTINGS.preserveSoftBreaksReading).toBe(true)
+    expect(DEFAULT_SETTINGS.preserveSoftBreaksExport).toBe(false)
+    expect(normalizeSettings({ preserveSoftBreaksReading: false }).preserveSoftBreaksReading).toBe(false)
+    expect(normalizeSettings({ preserveSoftBreaksExport: true }).preserveSoftBreaksExport).toBe(true)
+    expect(
+      normalizeSettings({ preserveSoftBreaksReading: 1 as unknown as boolean }).preserveSoftBreaksReading,
+    ).toBe(true)
+    expect(
+      normalizeSettings({ preserveSoftBreaksExport: 'yes' as unknown as boolean }).preserveSoftBreaksExport,
+    ).toBe(false)
+  })
+
   test('图片设置：默认只复制、不上传', () => {
     expect(DEFAULT_SETTINGS.imageCopy).toBe(true)
     expect(DEFAULT_SETTINGS.imageCopyDir).toBe('images')
