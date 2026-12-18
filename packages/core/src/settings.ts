@@ -79,6 +79,14 @@ export interface EditorSettings {
    */
   math: boolean
   /**
+   * 段内单个换行（soft break）在阅读视图里是否保留为换行。
+   * CommonMark 把单个换行当空格；Typora 同款偏好是在编辑/阅读时保留、导出时合并，
+   * 这里也拆成两个场景：屏幕阅读与 PDF 导出/打印各自决定。
+   */
+  preserveSoftBreaksReading: boolean
+  /** 导出/打印时是否保留段内单个换行。默认 false：导出件按 CommonMark 合并为空格。 */
+  preserveSoftBreaksExport: boolean
+  /**
    * 未保存内容恢复：编辑过的内容留一份草稿在本地，重开这份文件时提示恢复。
    * 做成开关是因为它**会留副本**——有人不接受应用里多存一份内容。
    */
@@ -156,6 +164,8 @@ export const DEFAULT_SETTINGS: EditorSettings = {
   markHighlight: true,
   emojiShortcodes: true,
   math: true,
+  preserveSoftBreaksReading: true,
+  preserveSoftBreaksExport: false,
   closeAlwaysConfirmsChanges: true,
   showWhitespace: false,
   codeLineNumbers: true,
@@ -297,6 +307,14 @@ export function normalizeSettings(raw: unknown, base: EditorSettings = DEFAULT_S
     markHighlight: typeof src.markHighlight === 'boolean' ? src.markHighlight : base.markHighlight,
     emojiShortcodes: typeof src.emojiShortcodes === 'boolean' ? src.emojiShortcodes : base.emojiShortcodes,
     math: typeof src.math === 'boolean' ? src.math : base.math,
+    preserveSoftBreaksReading:
+      typeof src.preserveSoftBreaksReading === 'boolean'
+        ? src.preserveSoftBreaksReading
+        : base.preserveSoftBreaksReading,
+    preserveSoftBreaksExport:
+      typeof src.preserveSoftBreaksExport === 'boolean'
+        ? src.preserveSoftBreaksExport
+        : base.preserveSoftBreaksExport,
     closeAlwaysConfirmsChanges:
       typeof src.closeAlwaysConfirmsChanges === 'boolean'
         ? src.closeAlwaysConfirmsChanges

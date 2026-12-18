@@ -9,6 +9,7 @@ import { mod, modShift } from './keys.ts'
 import type { DocumentEditor } from './documentEditor.ts'
 import type { FileController } from './fileController.ts'
 import type { ViewMode } from './editorChrome.ts'
+import { getSettings, setSettings } from './settings.ts'
 
 export function createDocumentMenus({
   editor,
@@ -334,6 +335,7 @@ export function createDocumentMenus({
     // 导出全平台有入口：Windows 壳静默 PrintToPdf，macOS 壳 / 浏览器退系统打印
     // 对话框（自带「存为 PDF」），分发在 editorChrome 的 runExportPdf。
     items.push({ label: t('exportPdfTip'), run: () => void exportPdf() })
+    items.push(softBreaksMenuItem())
     items.push(
       { separatorBefore: true, label: t('menuReveal'), run: () => void files.revealCurrent() },
       { label: t('menuCopyPath'), run: () => void copyText(path, t('menuCopied')) },
@@ -518,8 +520,22 @@ export function createDocumentMenus({
       },
       { separatorBefore: true, label: t('menuCopyAll'), run: () => void copyText(editor.allRawText(), t('menuCopied')) },
       { label: t('findAria'), hint: mod('F'), run: () => editor.openFind() },
+      softBreaksMenuItem(),
       { label: t('menuSelectAll'), hint: mod('A'), run: () => selectAllText() },
     ]
+  }
+
+  /**
+   * 软换行的快捷开关：只切「屏幕阅读」这一档，导出/打印仍在设置面板里单独配置。
+   * 菜单每次打开都重新构建，标签直接写成「下一步动作」——当前是保留就显示
+   * 「合并」，当前是合并就显示「保留」，不用给 ContextMenuItem 加勾选态。
+   */
+  function softBreaksMenuItem(): ContextMenuItem {
+    const keep = getSettings().preserveSoftBreaksReading
+    return {
+      label: keep ? t('menuCollapseSoftBreaks') : t('menuPreserveSoftBreaks'),
+      run: () => setSettings({ ...getSettings(), preserveSoftBreaksReading: !keep }),
+    }
   }
 
   /**

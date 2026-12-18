@@ -27,6 +27,7 @@ const SCRIPTS = [
   ['ui-verify', 'tools/ui-verify.mjs'],
   ['outline-image-verify', 'tools/outline-image-verify.mjs'],
   ['statusbar-verify', 'tools/statusbar-verify.mjs'],
+  ['soft-break-verify', 'tools/soft-break-verify.mjs'],
   ['refactor-verify', 'tools/refactor-verify.mjs'],
   ['block-indicator-verify', 'tools/block-indicator-verify.mjs'],
   ['source-dirty-verify', 'tools/source-dirty-verify.mjs'],
