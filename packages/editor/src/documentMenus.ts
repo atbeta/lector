@@ -1,6 +1,6 @@
 import type { BlockView } from '@lector/core'
 import { openExternal, readClipboard } from '@lector/shell-web'
-import { safeHref } from './mdastHtml.ts'
+import { htmlForClipboard, safeHref } from './mdastHtml.ts'
 import { copyText, showToast } from './feedback.ts'
 import { showContextMenu, hideContextMenu, isContextMenuOpenFor, type ContextMenuItem } from './contextMenu.ts'
 import { resolveMenuDecision, withSelectionActions } from './menuTarget.ts'
@@ -146,7 +146,7 @@ export function createDocumentMenus({
             {
               label: t('menuCopyHtml'),
               // HTML 片段：粘进邮件/富文本编辑器时保留结构与表格
-              run: () => void copyText(preview.innerHTML, t('menuCopied')),
+              run: () => void copyText(htmlForClipboard(preview), t('menuCopied')),
             },
           ]
         : []),

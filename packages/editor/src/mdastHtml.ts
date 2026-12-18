@@ -751,3 +751,36 @@ export function renderBlockHtml(mdast: unknown, rawFallback: string): string {
   }
   return renderOne(mdast, rawFallback)
 }
+
+/**
+ * 把预览块序列化成适合放进剪贴板的 HTML 片段。
+ *
+ * 软换行在预览 DOM 里是 text 里的字面 `\n`，只有挂上本应用的
+ * `white-space: pre-line` 才显示成换行；直接 `innerHTML` 带到别的应用会折成空格。
+ * 这里把「当前计算样式为 pre-line」的文本节点里的换行显式换成 `<br />`，
+ * 复制件脱离样式表也能保住行结构。阅读开关关闭时计算样式回到 normal，就原样
+ * 保留 `\n`（与屏幕上合并的样子一致）；`<pre>` 的计算样式是 pre，不会被误换。
+ */
+export function htmlForClipboard(root: Element): string {
+  const clone = root.cloneNode(true) as Element
+  const liveTexts: Text[] = []
+  const cloneTexts: Text[] = []
+  const liveWalker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  const cloneWalker = document.createTreeWalker(clone, NodeFilter.SHOW_TEXT)
+  for (let n = liveWalker.nextNode(); n; n = liveWalker.nextNode()) liveTexts.push(n as Text)
+  for (let n = cloneWalker.nextNode(); n; n = cloneWalker.nextNode()) cloneTexts.push(n as Text)
+  for (let i = 0; i < liveTexts.length; i++) {
+    const live = liveTexts[i]!
+    const text = cloneTexts[i]
+    if (!text || !live.nodeValue?.includes('\n')) continue
+    const parent = live.parentElement
+    if (!parent || getComputedStyle(parent).whiteSpace !== 'pre-line') continue
+    const frag = document.createDocumentFragment()
+    live.nodeValue.split('\n').forEach((part, j) => {
+      if (j > 0) frag.appendChild(document.createElement('br'))
+      frag.appendChild(document.createTextNode(part))
+    })
+    text.replaceWith(frag)
+  }
+  return clone.innerHTML
+}
