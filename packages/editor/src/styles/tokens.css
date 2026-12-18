@@ -61,17 +61,17 @@
 
   /* ───────────── 文字 ───────────── */
   --foreground: 26 25 22;       /* 墨色，正文。阅读器正文要到 ~17:1，偏暖不偏蓝 */
-  /* --muted 是「码片 / 代码块」的底。与画布（248）只差一档会看不见面；
-     压到这里才是「看得见但不吵」（对纸面 ~1.2:1）。 */
-  --muted: 232 230 226;
+  /* --muted 是「码片 / 代码块 / 表头」的轻浅纸面层：比白纸沉一档但不发脏，
+     既能一眼分出表面层级，又不会像重灰砖压住正文。 */
+  --muted: 242 241 237;
   --muted-foreground: 105 103 97;   /* 次级信息（表头、元数据），对纸面 ~5.7:1 */
   --subtle-foreground: 122 119 113; /* 时间戳 / 图注，比 muted 再淡一档；≥4.4:1 */
   /* 引用块专用：引用是正文，不能和图标/边框共用一个灰，
      否则整页只剩一种灰、没有焦点。目标 ~11:1。 */
   --quote-foreground: 74 71 66;
-  --accent: 241 240 237;
+  --accent: 243 242 239;
   --accent-foreground: 26 25 22;
-  --secondary: 244 243 240;
+  --secondary: 247 246 243;
   --secondary-foreground: 26 25 22;
 
   /* ───────────── 主色：墨色（默认主题无品牌色） ───────────── */
@@ -115,12 +115,11 @@
      subtle = 仅作极轻分区（表格行）
      border = 发丝边（卡片、输入框）
      strong = 必须被看见的结构线（引用条、复选框、分隔线、表头下沿） */
-  --border: 230 229 225;
+  --border: 232 230 225;
   --border-strong: 140 136 128;
-  /* 表格行线。太浅（≈232）对纸面只有 1.1:1，肉眼不可见，等于表格没有网格；
-     压到 ~1.5:1 是「看得见但不吵」的位置。 */
-  --border-subtle: 222 220 215;
-  --input: 230 229 225;
+  /* 表格行线与代码卡内分隔线：看得见但不喧宾夺主。 */
+  --border-subtle: 234 232 227;
+  --input: 232 230 225;
   --ring: var(--primary);
 
   /* ───────────── 编辑器 ───────────── */
@@ -135,9 +134,9 @@
   /* ───────────── 半径 ───────────── */
   --radius: 6px;
   --radius-card: 10px;
-  /* 内容媒体（图片/表格/代码块）专用：全宽元素顶 10px 显得泡泡，
-     6px 保留一点柔度但更像「文档里的物」，UI 卡片仍走 --radius-card */
-  --radius-media: 6px;
+  /* 内容媒体（图片/表格/代码块）专用：8px 兼顾现代柔度与文档边界感，
+     比 UI 卡片（10px）略克制，避免全宽元素显得泡泡。 */
+  --radius-media: 8px;
   --radius-btn: 6px;
   --radius-xl: 14px;
 
@@ -183,13 +182,13 @@
   /* 注意：没有通用的 --shadow-btn。按钮用 --shadow-btn-primary（靛蓝投影），
      不要用一个看不出差别的通用值把主按钮和次要按钮糊成一档。 */
 
-  /* ───────────── 代码高亮（低饱和，贴合极简） ───────────── */
-  /* 代码高亮四色都要过 AA（≥4.5:1）：原来的注释色只有 2.81:1，
-     代码块里最该被忽略的一类反而最看不清。 */
-  --code-keyword: 60 57 51;
-  --code-string: 15 110 52;
-  --code-comment: 101 98 91;
-  --code-number: 158 68 8;
+  /* ───────────── 代码高亮（克制微色相，全部过 AA） ───────────── */
+  /* 关键词用低饱和靛石板色，与 --content-accent 呼应但不抢正文；
+     四类颜色各自对代码块浅底均达 AA（≥4.5:1），既有层次又不花哨。 */
+  --code-keyword: 67 66 138;
+  --code-string: 20 110 68;
+  --code-comment: 106 103 96;
+  --code-number: 158 74 14;
 
   /* ───────────── Motion（全站唯一缓动来源） ───────────── */
   --motion-fast: 90ms;      /* 悬停/按压反馈 */
@@ -218,21 +217,21 @@ html[data-theme='dark'] {
   /* 暗端与浅色不同：档距要更大才看得出房间。画布近黑 → 纸抬一档 → 浮层再抬。
      与浅色同取向：灰阶偏暖一档，不做蓝黑。 */
   --background: 15 14 13;
-  --paper: 27 26 24;
-  --card: 33 32 30;
+  --paper: 25 24 22;
+  --card: 31 30 28;
   --card-foreground: 240 239 236;
-  --popover: 39 38 36;
+  --popover: 37 36 33;
   --popover-foreground: 240 239 236;
   --shell: 15 14 13;
 
   --foreground: 240 239 236;
-  --muted: 45 44 41;
+  --muted: 37 36 33;
   --muted-foreground: 162 159 152;
   --subtle-foreground: 138 135 129;
   --quote-foreground: 187 184 177;
-  --accent: 46 45 42;
+  --accent: 43 42 39;
   --accent-foreground: 240 239 236;
-  --secondary: 41 40 37;
+  --secondary: 33 32 29;
   --secondary-foreground: 240 239 236;
 
   /* 深底的强调是浅纸灰：与浅色同为墨色族，不加任何彩色 */
@@ -261,10 +260,10 @@ html[data-theme='dark'] {
   --destructive-foreground: 255 255 255;
   --destructive-soft: rgb(var(--destructive) / 0.18);
 
-  --border: 57 56 52;
+  --border: 52 51 47;
   --border-strong: 126 123 116;
-  --border-subtle: 45 44 41;
-  --input: 62 60 56;
+  --border-subtle: 42 41 38;
+  --input: 58 56 52;
 
   --block-focus-bg: rgb(var(--primary) / 0.08);
   --block-hover-bg: rgb(255 255 255 / 0.028);
@@ -278,10 +277,10 @@ html[data-theme='dark'] {
   --shadow-btn-primary: inset 0 1px 0 rgb(255 255 255 / 0.20), 0 4px 14px rgb(var(--primary) / 0.26);
   --shadow-header: 0 1px 0 rgb(255 255 255 / 0.06);
 
-  --code-keyword: 214 211 205;
-  --code-string: 126 226 166;
-  --code-comment: 147 144 137;
-  --code-number: 245 198 92;
+  --code-keyword: 164 166 238;
+  --code-string: 126 214 164;
+  --code-comment: 144 141 134;
+  --code-number: 238 188 106;
 
   --overlay: 0 0 0;
   --overlay-alpha: 0.48;

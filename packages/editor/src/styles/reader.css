@@ -17,6 +17,8 @@
 .reading-prose > * { margin: 0; }
 .reading-prose > * + * { margin-top: 0.7em; }
 .reading-prose p { text-wrap: pretty; }
+/* Inter 可变字重与 PingFang SC 混排时，630 比 700 更利落、不糊笔。 */
+.reading-prose strong { font-weight: 630; }
 
 /* 段内单个换行（soft break）：mdastHtml 把 text 里的 \n 原样留在 HTML 里，
    默认由浏览器折成空格（CommonMark 语义）；打开「保留软换行」时用 pre-line
@@ -60,32 +62,52 @@ html.printing.soft-breaks-export .reading-prose :where(p, h1, h2, h3, h4, h5, h6
 }
 
 .reading-prose blockquote {
-  padding: 0.05em 0 0.05em 1.05em;
+  padding: 0.62em 1.15em;
   border-left: 3px solid rgb(var(--border-strong));
+  border-radius: 0 var(--radius-media) var(--radius-media) 0;
+  background: rgb(var(--secondary) / 0.72);
   /* 引用是正文的一种，不是「次要信息」：用它自己的灰，
      别和图标/边框共用一个色值（那样整页只剩一种灰，没有焦点）。 */
   color: rgb(var(--quote-foreground));
 }
 .reading-prose blockquote > * + * { margin-top: 0.6em; }
 
-/* 行内代码：去描边，只留浅底（暗色下 --muted 是悬停面，这里用纸面之上的浅层）。 */
-  .reading-prose code {
+/* 行内代码：轻底 + 极淡内发丝边。技术文档里一段常有十来处行内码，
+   边框与内边距必须够轻，才能融入句流而不变成一排硬框标签。 */
+.reading-prose code {
   font-family: var(--font-mono);
   /* 0.8em ≈ 13.6px：与编辑态聚焦 CM 的 13px 基本一致（聚焦不跳字号），
   行内码与块代码仍保持同尺寸——同一段里两者不等大是会被一眼看出来的。 */
   font-size: 0.8em;
   font-weight: 480;
-  background: rgb(var(--muted));
+  background: rgb(var(--muted) / 0.76);
   color: rgb(var(--foreground));
-  padding: 0.14em 0.36em;
-  border-radius: 4px;
+  padding: 0.1em 0.36em;
+  border-radius: 4.5px;
+  box-shadow: inset 0 0 0 1px rgb(var(--border) / 0.45);
 }
-  .reading-prose pre {
+html[data-theme='dark'] .reading-prose :not(pre) > code {
+  background: rgb(var(--foreground) / 0.075);
+  box-shadow: inset 0 0 0 1px rgb(var(--foreground) / 0.08);
+}
+/* 标题里的行内码跟着标题字重走，底色再收淡一档，避免在标题中间钉出一块方框。 */
+.reading-prose :where(h1, h2, h3, h4, h5, h6) code {
+  font-size: 0.85em;
+  font-weight: inherit;
+  padding: 0.06em 0.3em;
+  background: rgb(var(--muted) / 0.55);
+  box-shadow: inset 0 0 0 1px rgb(var(--border) / 0.32);
+}
+html[data-theme='dark'] .reading-prose :where(h1, h2, h3, h4, h5, h6) code {
+  background: rgb(var(--foreground) / 0.06);
+  box-shadow: inset 0 0 0 1px rgb(var(--foreground) / 0.06);
+}
+.reading-prose pre {
   font-family: var(--font-mono);
   /* 与行内码同尺寸（见上）：两边都用 0.8em，随正文字号走。 */
   font-size: 0.8em;
-  line-height: 1.62;
-  padding: 14px 16px;
+  line-height: 1.66;
+  padding: 14px 18px;
   background: rgb(var(--muted));
   border: 1px solid rgb(var(--border));
   border-radius: var(--radius-media);
@@ -111,9 +133,10 @@ html.printing.soft-breaks-export .reading-prose :where(p, h1, h2, h3, h4, h5, h6
 .reading-prose .ln-gutter {
   flex: none;
   padding-right: 14px;
-  margin-right: 14px;
+  margin-right: 16px;
   border-right: 1px solid rgb(var(--border-subtle));
   text-align: right;
+  font-variant-numeric: tabular-nums;
   color: rgb(var(--subtle-foreground) / 0.55);
   user-select: none;
   pointer-events: none;
@@ -174,6 +197,7 @@ html.printing.soft-breaks-export .reading-prose :where(p, h1, h2, h3, h4, h5, h6
   padding: 0;
   border: 0;
   border-radius: 0;
+  box-shadow: none;
   font-size: inherit;
 }
 .reading-prose ul, .reading-prose ol { padding-left: 1.35em; }
@@ -181,7 +205,7 @@ html.printing.soft-breaks-export .reading-prose :where(p, h1, h2, h3, h4, h5, h6
 /* 列表符号：小方块而不是圆点。方块更像「文档条目」，圆点更像「随手的列表」，
    与阅读器的调性更合；颜色压到 border-strong，否则一列符号会把正文压过去。 */
 .reading-prose ul { list-style-type: square; }
-.reading-prose li::marker { color: rgb(var(--border-strong)); }
+.reading-prose li::marker { color: rgb(var(--border-strong) / 0.78); }
 .reading-prose li.task { list-style: none; margin-left: -1.35em; }
 .reading-prose li.task::marker { content: ''; }
 
@@ -189,12 +213,16 @@ html.printing.soft-breaks-export .reading-prose :where(p, h1, h2, h3, h4, h5, h6
 .reading-prose a {
   color: rgb(var(--primary));
   text-decoration-line: underline;
-  text-decoration-color: rgb(var(--primary) / 0.62);
+  text-decoration-color: rgb(var(--primary) / 0.36);
   text-decoration-thickness: 1px;
-  text-underline-offset: 3px;
-  transition: text-decoration-color var(--motion-fast) var(--ease-standard);
+  text-underline-offset: 3.5px;
+  transition: color var(--motion-fast) var(--ease-standard),
+    text-decoration-color var(--motion-fast) var(--ease-standard);
 }
-.reading-prose a:hover { text-decoration-color: rgb(var(--primary)); }
+.reading-prose a:hover {
+  color: rgb(var(--primary-hover));
+  text-decoration-color: rgb(var(--primary));
+}
 
 .reading-prose hr {
   /* 主流阅读器（GitHub / Obsidian / Typora / VS Code）都是「整幅单像素发丝线 +
@@ -208,7 +236,7 @@ html.printing.soft-breaks-export .reading-prose :where(p, h1, h2, h3, h4, h5, h6
   border: 0;
   height: 1px;
   margin: 0;
-  background: rgb(var(--border-strong) / 0.4);
+  background: rgb(var(--border));
 }
 
 .reading-prose table {
@@ -222,9 +250,9 @@ html.printing.soft-breaks-export .reading-prose :where(p, h1, h2, h3, h4, h5, h6
   border-bottom: 1px solid rgb(var(--border-subtle));
   /* 列间竖线：单元格现在会居中 / 右对齐（见下方 data-align），竖线是唯一能把
      一格和它的表头对上的线索；只有横线时，多列并排容易读成一片。
-     用和行线同一档的 subtle，是「看得见但不吵」的分隔，不是网格线。
+     用比行线更轻一档的半透明发丝，是「看得见但不吵」的分隔，不是粗重网格线。
      最右列不画——外框由 .table-wrap 提供，再画一条就和它重了。 */
-  border-right: 1px solid rgb(var(--border-subtle));
+  border-right: 1px solid rgb(var(--border-subtle) / 0.75);
   text-align: left;
   /* 长 URL / 长代码 token 必须能断行。表格按 min-content 定列宽：一个 300 字符
      的 token 会把那一列撑到两三千像素，其余列全被压成 1 字宽，整表还要横向滚。
@@ -258,19 +286,20 @@ html.printing.soft-breaks-export .reading-prose :where(p, h1, h2, h3, h4, h5, h6
   text-align: center;
 }
 .reading-prose th {
+  padding: 9px 14px;
   font-weight: 600;
   font-size: var(--text-xs);
   color: rgb(var(--foreground));
-  background: rgb(var(--muted) / 0.55);
+  background: rgb(var(--muted) / 0.65);
   letter-spacing: 0.01em;
   border-bottom: 1px solid rgb(var(--border));
 }
 .reading-prose tbody tr:last-child td { border-bottom: none; }
-.reading-prose tbody tr:hover { background: rgb(var(--muted) / 0.35); }
+.reading-prose tbody tr:hover { background: rgb(var(--secondary) / 0.55); }
 /* 表格自带圆角容器：四角裁切靠 wrap，不靠给每个 th/td 算圆角 */
 .table-wrap {
   overflow-x: auto;
-  border: 1px solid rgb(var(--border-subtle));
+  border: 1px solid rgb(var(--border));
   border-radius: var(--radius-media);
 }
 .table-wrap table { margin: 0; }
@@ -295,9 +324,9 @@ html[data-mode='read'] .reading-prose thead th {
      抵消之后表头才贴住阅读区上沿。 */
   top: calc(var(--content-pad-top) * -1);
   z-index: 1;
-  /* 半透明底会透出滚过去的行。纸色打底，再叠原来的淡底。 */
+  /* 半透明底会透出滚过去的行。纸色打底，再叠表头的轻浅底。 */
   background-color: rgb(var(--paper));
-  background-image: linear-gradient(rgb(var(--muted) / 0.55), rgb(var(--muted) / 0.55));
+  background-image: linear-gradient(rgb(var(--muted) / 0.65), rgb(var(--muted) / 0.65));
 }
 /* 单元格里的宽图：表格宽 100%，列宽按内容分配；图片先按 max-width:100% 缩回
    自己的格子，2400px 的固有宽才不会把整表顶出窗口。旁边列不被图片压垮，
@@ -486,10 +515,10 @@ html[data-mode='read'] .reading-prose thead th {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 30px;
-  padding: 0 5px 0 13px;
-  border-bottom: 1px solid rgb(var(--border-subtle));
-  background: rgb(var(--foreground) / 0.025);
+  height: 32px;
+  padding: 0 6px 0 14px;
+  border-bottom: 1px solid rgb(var(--border) / 0.75);
+  background: rgb(var(--foreground) / 0.022);
 }
 .code-lang {
   color: rgb(var(--subtle-foreground));
