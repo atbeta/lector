@@ -17,7 +17,11 @@ const info = (msg) => console.log(`INFO  ${msg}`)
 
 const browser = await launchBrowser()
 if (!browser) exitSkipped('软换行偏好验证', process.argv.includes('--strict'))
-const page = await browser.newPage({ viewport: { width: 1200, height: 820 }, locale: 'zh-CN' })
+const page = await browser.newPage({
+  viewport: { width: 1200, height: 820 },
+  locale: 'zh-CN',
+  permissions: ['clipboard-read', 'clipboard-write'],
+})
 
 async function load(settings) {
   await page.goto(URL_ARG, { waitUntil: 'load' })
@@ -57,6 +61,25 @@ async function measure(addPrinting = false) {
   }, addPrinting)
 }
 
+/** 右键一个段落块 → 点「复制为 HTML」，读回剪贴板里的 HTML 字符串。 */
+async function copyParagraphHtml() {
+  await page.evaluate(() => {
+    const p = document.querySelector('#content .block[data-kind="paragraph"] .reading-prose p')
+    p.textContent = '第一行\n第二行\n第三行'
+  })
+  const block = page.locator('#content .block[data-kind="paragraph"]').first()
+  await block.scrollIntoViewIfNeeded()
+  const box = await block.boundingBox()
+  if (!box) throw new Error('段落块没有布局盒子')
+  await page.mouse.click(box.x + 32, box.y + 18, { button: 'right' })
+  await page.waitForSelector('.context-menu', { timeout: 3000 })
+  const item = page.locator('.context-item', { hasText: '复制为 HTML' })
+  if ((await item.count()) === 0) throw new Error('块菜单里没有「复制为 HTML」')
+  await item.first().click()
+  await page.waitForTimeout(250)
+  return page.evaluate(() => navigator.clipboard.readText())
+}
+
 try {
   await load({})
   const d = await measure()
@@ -85,6 +108,20 @@ try {
   if (printCollapse.whiteSpace === 'pre-line') fail('导出默认合并时打印仍是 pre-line')
   if (printCollapse.lines !== 1) fail(`导出默认合并时打印应为一整行，实为 ${printCollapse.lines} 行`)
   info(`导出默认：打印 ${printCollapse.lines} 行`)
+
+  // 复制为 HTML：屏幕保留换行时，复制件必须带 <br> 而不是只靠 CSS 的字面换行。
+  await load({})
+  const copyKeep = await copyParagraphHtml()
+  if (!/<br\s*\/?>/i.test(copyKeep)) fail(`阅读保留时复制的 HTML 缺 <br>：${copyKeep}`)
+  if (!/第一行\s*<br\s*\/?>\s*第二行/.test(copyKeep)) fail(`复制 HTML 的行结构不对：${copyKeep}`)
+  info('复制为 HTML（保留）：已写入 <br>')
+
+  // 阅读关闭时复制的 HTML 与屏幕一致（合并），不强行插入 <br>。
+  await load({ preserveSoftBreaksReading: false })
+  const copyCollapse = await copyParagraphHtml()
+  if (/<br\s*\/?>/i.test(copyCollapse)) fail(`阅读关闭时复制的 HTML 不该出现 <br>：${copyCollapse}`)
+  if (!copyCollapse.includes('第一行\n第二行')) fail(`阅读关闭时复制 HTML 应保留合并的文本：${copyCollapse}`)
+  info('复制为 HTML（合并）：保持原样')
 } catch (e) {
   fail(`异常：${e instanceof Error ? e.message : String(e)}`)
 }
