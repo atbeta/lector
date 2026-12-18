@@ -20,6 +20,28 @@ Entries for the next release are collected under `## Unreleased`; when cutting a
 version, rename it to `## vX.Y.Z (YYYY-MM-DD)` — `tools/release.mjs` looks the
 release notes up by that header.
 
+## v0.40.0 (2026-12-19)
+
+### Added
+
+- feat(editor): add soft line break preferences
+- feat(a11y): trap focus in modals and label their controls
+- feat(ui): make the chrome give way on narrow windows
+- feat(ui): put a real reading sample on every theme card
+- feat(editor): adapt table editor modal width to column count
+- feat(editor): render GitHub alert callouts in preview
+- feat(editor): wrap selected text into a link when pasting a URL
+
+### Fixed
+
+- fix(editor): preserve soft breaks in copied HTML
+- fix(editor): cancel table edits on Escape instead of committing
+- fix(ui): repair narrow titlebar, sidebar boot, focus stack, and popover layout
+
+### Improved
+
+- style(theme): refine default reading theme surfaces, code, and prose craft
+
 ## v0.39.8 (2026-11-17)
 
 ### Fixed
