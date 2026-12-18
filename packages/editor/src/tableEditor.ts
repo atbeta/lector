@@ -180,6 +180,8 @@ export function openTableEditor(opts: {
   function renderGrid(): void {
     draft = padTable(draft)
     const cols = draft.header.length
+    // 按列数自适应弹窗宽度（≤4 列保持 960px，宽表在大屏上自动舒展，见 overlays.css）。
+    card.style.setProperty('--table-cols', String(cols))
     bodyEl.replaceChildren()
     const grid = document.createElement('table')
     grid.className = 'table-editor-grid'

@@ -652,16 +652,17 @@ html[data-theme='dark'] .settings-block {
 .table-editor-card {
   display: flex;
   flex-direction: column;
-  /* 列多的表（5 列以上）也放得下：卡片放宽一档，配合单元格 min-width 收窄，
-     常见表不再出横向滚动条 */
-  width: min(960px, calc(100vw - 48px));
+  /* 窄表（≤4 列）保持 960px，宽表按列数在大屏上自动放宽至 1360px，
+     同时始终受 calc(100vw - 48px) 兜底，窄窗口不溢出。 */
+  width: min(max(960px, calc(var(--table-cols, 4) * 190px + 120px)), 1360px, calc(100vw - 48px));
 }
 .table-editor-card .modal-header .btn { margin-left: 8px; }
 .table-editor-card .modal-header .btn:first-of-type { margin-left: auto; }
 .table-editor-body {
   overflow: auto;
   padding: 16px 18px 18px;
-  max-height: min(70vh, 640px);
+  /* 仅放宽长表上限；短表自然收缩，不额外增高。 */
+  max-height: min(80vh, 840px);
 }
 .table-editor-grid {
   border-collapse: separate;
