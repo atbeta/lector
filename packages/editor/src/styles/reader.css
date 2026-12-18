@@ -72,6 +72,40 @@ html.printing.soft-breaks-export .reading-prose :where(p, h1, h2, h3, h4, h5, h6
 }
 .reading-prose blockquote > * + * { margin-top: 0.6em; }
 
+/* GFM 提示块（> [!NOTE] / [!TIP] / [!IMPORTANT] / [!WARNING] / [!CAUTION]）：
+   色条与图标走现有语义 token，标题保持正文高对比，避免花哨彩字。 */
+.reading-prose blockquote.callout {
+  --callout-accent: var(--primary);
+  padding: 0.72em 1.15em;
+  border-left: 3px solid rgb(var(--callout-accent));
+  border-radius: 0 var(--radius-media) var(--radius-media) 0;
+  background: rgb(var(--callout-accent) / 0.055);
+  color: rgb(var(--foreground));
+}
+html[data-theme='dark'] .reading-prose blockquote.callout {
+  background: rgb(var(--callout-accent) / 0.10);
+}
+.reading-prose blockquote.callout-tip { --callout-accent: var(--success); }
+.reading-prose blockquote.callout-important { --callout-accent: var(--content-accent); }
+.reading-prose blockquote.callout-warning { --callout-accent: var(--warning); }
+.reading-prose blockquote.callout-caution { --callout-accent: var(--destructive); }
+.reading-prose .callout-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  text-indent: 0;
+  font-size: var(--text-base);
+  font-weight: 620;
+  line-height: 1.45;
+  color: rgb(var(--foreground));
+}
+.reading-prose .callout-title svg {
+  flex: none;
+  color: rgb(var(--callout-accent));
+}
+.reading-prose blockquote.callout > .callout-title + * { margin-top: 0.45em; }
+
 /* 行内代码：轻底 + 极淡内发丝边。技术文档里一段常有十来处行内码，
    边框与内边距必须够轻，才能融入句流而不变成一排硬框标签。 */
 .reading-prose code {

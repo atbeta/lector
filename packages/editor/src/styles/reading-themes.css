@@ -146,7 +146,7 @@ html[data-reading-theme='paper'] .reading-prose h1 { font-weight: 640; }
 html[data-reading-theme='paper'] .reading-prose h2 { font-weight: 620; }
 html[data-reading-theme='paper'] .reading-prose h3 { font-weight: 600; }
 /* 引用：细一档的竖线 + 更大缩进，读起来像「一段被引的话」而不是「一块灰底」 */
-html[data-reading-theme='paper'] .reading-prose blockquote {
+html[data-reading-theme='paper'] .reading-prose blockquote:not(.callout) {
   border-left-width: 2px;
   padding: 0.05em 0 0.05em 1.25em;
   background: transparent;
@@ -225,8 +225,8 @@ html[data-reading-theme='book'] .reading-prose p {
 /* 块内首个子元素不缩进（表格说明、图注这类紧跟上级的短段）——留给将来需要时用，
    当前只在 task-label 里生效，避免列表里的段落被缩进两次。 */
 html[data-reading-theme='book'] .reading-prose li p { text-indent: 0; }
-html[data-reading-theme='book'] .reading-prose blockquote p { text-indent: 2em; }
-html[data-reading-theme='book'] .reading-prose blockquote {
+html[data-reading-theme='book'] .reading-prose blockquote:not(.callout) p { text-indent: 2em; }
+html[data-reading-theme='book'] .reading-prose blockquote:not(.callout) {
   border-left-width: 2px;
   padding: 0.05em 0 0.05em 1.1em;
   background: transparent;
@@ -372,7 +372,7 @@ html[data-reading-theme='focus'] .reading-prose hr {
   background: none;
 }
 /* 引用：去掉竖线，改用缩进 + 更松的字距，读起来像「声音变了」而不是「换了个盒子」 */
-html[data-reading-theme='focus'] .reading-prose blockquote {
+html[data-reading-theme='focus'] .reading-prose blockquote:not(.callout) {
   border-left: 0;
   padding: 0.05em 0 0.05em 1.6em;
   background: transparent;

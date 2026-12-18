@@ -319,3 +319,48 @@ test('引用里的行内标记不因保留换行而破相', () => {
   expect(html).toContain('说明\n')
   expect(html).not.toContain('<br />')
 })
+
+test('GFM Alerts 五类提示块正确渲染且去掉字面标记', () => {
+  const cases = [
+    ['NOTE', 'callout-note', '说明'],
+    ['TIP', 'callout-tip', '提示'],
+    ['IMPORTANT', 'callout-important', '重要'],
+    ['WARNING', 'callout-warning', '注意'],
+    ['CAUTION', 'callout-caution', '警示'],
+  ] as const
+  for (const [tag, cls, label] of cases) {
+    const html = renderMd(`> [!${tag}]\n> 正文内容`)
+    expect(html).toContain(`class="callout ${cls}"`)
+    expect(html).toContain(`<span>${label}</span>`)
+    expect(html).toContain('<p>正文内容</p>')
+    expect(html).not.toContain(`[!${tag}]`)
+  }
+})
+
+test('GFM Alerts 支持大小写不敏感、多段、行内样式与硬换行', () => {
+  const rich = renderMd('> [!tip]\n> **强调**与`code`')
+  expect(rich).toContain('callout-tip')
+  expect(rich).toContain('<strong>强调</strong>与<code>code</code>')
+
+  const multi = renderMd('> [!WARNING]\n>\n> 第一段\n>\n> 第二段')
+  expect(multi).toContain('callout-warning')
+  expect(multi).toContain('<p>第一段</p><p>第二段</p>')
+
+  const hard = renderMd('> [!CAUTION]  \n> 危险操作')
+  expect(hard).toContain('callout-caution')
+  expect(hard).toContain('<p>危险操作</p>')
+  expect(hard).not.toContain('<br />')
+})
+
+test('非标准 Alert 形态保持普通引用块（不误判）', () => {
+  const sameLine = renderMd('> [!NOTE] 同行文字不算提示块')
+  expect(sameLine).not.toContain('callout')
+  expect(sameLine).toContain('[!NOTE] 同行文字不算提示块')
+
+  const sameLineBold = renderMd('> [!NOTE] **同行粗体**')
+  expect(sameLineBold).not.toContain('callout')
+
+  const unknown = renderMd('> [!CUSTOM]\n> 未知类型')
+  expect(unknown).not.toContain('callout')
+  expect(unknown).toContain('[!CUSTOM]')
+})

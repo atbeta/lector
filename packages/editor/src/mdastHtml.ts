@@ -629,6 +629,52 @@ function inlineText(v: string): string {
     })
 }
 
+const ALERT_META = {
+  note: { icon: 'info', label: () => t('alertNote') },
+  tip: { icon: 'alertTip', label: () => t('alertTip') },
+  important: { icon: 'alertImportant', label: () => t('alertImportant') },
+  warning: { icon: 'alertWarning', label: () => t('alertWarning') },
+  caution: { icon: 'alertCaution', label: () => t('alertCaution') },
+} as const
+type AlertKind = keyof typeof ALERT_META
+const ALERT_MARKER = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(?:\r?\n|$)/i
+
+/**
+ * 渲染引用块；若首段首行独占一个 GFM Alert 标记（`> [!NOTE]` 等五类），
+ * 渲染为带语义图标与色条的提示块。纯呈现层识别，不改动源码字节。
+ */
+function renderBlockquote(n: Node): string {
+  const children = n.children ?? []
+  const first = children[0]
+  if (first?.type === 'paragraph' && first.children && first.children.length > 0) {
+    const head = first.children[0]
+    if (head?.type === 'text' && typeof head.value === 'string') {
+      const m = head.value.match(ALERT_MARKER)
+      if (m) {
+        const restHead = head.value.slice(m[0].length)
+        const tailInlines = first.children.slice(1)
+        const endedWithNewline = /\n$/.test(m[0])
+        const hasSameLineTail = !endedWithNewline && tailInlines.length > 0 && tailInlines[0]?.type !== 'break'
+        if (!hasSameLineTail) {
+          const kind = m[1]!.toLowerCase() as AlertKind
+          const meta = ALERT_META[kind]
+          const nextFirstChildren: Node[] = []
+          if (restHead) nextFirstChildren.push({ ...head, value: restHead })
+          const startIdx = !endedWithNewline && tailInlines[0]?.type === 'break' ? 1 : 0
+          nextFirstChildren.push(...tailInlines.slice(startIdx))
+          const bodyNodes: Node[] =
+            nextFirstChildren.length > 0
+              ? [{ ...first, children: nextFirstChildren }, ...children.slice(1)]
+              : children.slice(1)
+          const bodyHtml = bodyNodes.map((c) => blockToHtml(c)).join('')
+          return `<blockquote class="callout callout-${kind}" data-callout="${kind}"><p class="callout-title">${iconSvg(meta.icon, 15)}<span>${esc(meta.label())}</span></p>${bodyHtml}</blockquote>`
+        }
+      }
+    }
+  }
+  return `<blockquote>${children.map((c) => blockToHtml(c)).join('')}</blockquote>`
+}
+
 function blockToHtml(n: Node): string {
   switch (n.type) {
     case 'paragraph':
@@ -642,7 +688,7 @@ function blockToHtml(n: Node): string {
       return `<${tag}>${listItems(n)}</${tag}>`
     }
     case 'blockquote':
-      return `<blockquote>${(n.children ?? []).map((c) => blockToHtml(c)).join('')}</blockquote>`
+      return renderBlockquote(n)
     case 'code': {
       // 高亮只改显示，不改源码：token 由 highlightCode 转义后包 span。
       // 行号 gutter：多行块才挂（单行标行号没有意义）；显隐由根类
