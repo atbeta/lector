@@ -719,6 +719,15 @@ html[data-mode='read'] .mermaid-diagram {
   overflow-wrap: normal;
   word-break: normal;
 }
+/* 软换行（本文件顶部 html.soft-breaks-* 那条）会给 .reading-prose 下所有 p
+   设 pre-line，也会误伤 mermaid 标签里的 p：mermaid 外层 div/span 是 nowrap，
+   p 本来继承 nowrap；被改成 pre-line 后 subgraph 标题重新折行，而 foreignObject
+   只有按单行量出来的高度，第二行就被 SVG 裁掉（0.40.0 的「准备与门禁 → 准备与」）。
+   用更高优先级把 p 还原成继承，和 mermaid 测量时的 nowrap 保持一致。 */
+html .reading-prose .mermaid-diagram .mermaid-svg svg foreignObject p,
+html.printing .reading-prose .mermaid-diagram .mermaid-svg svg foreignObject p {
+  white-space: inherit;
+}
 
 /* 聚焦块的实时预览面板：源码在上、图在下，与代码卡同一张卡的语言。 */
 .mermaid-live {

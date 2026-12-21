@@ -74,6 +74,36 @@ flowchart TD
   M1["切换光学模式<br/>光阑: {pixelSize}_Full_Open"]
   M1 --> M2["下一步"]
 \`\`\`
+
+subgraph 标题的标签同样是 foreignObject 里的 \`<p>\`，不能被正文的软换行规则
+改回 \`pre-line\`——否则标题会重新折行，而框高仍按单行算，第二行被裁掉。
+
+\`\`\`mermaid
+flowchart TD
+  subgraph G1["前 · 准备与门禁"]
+    A0["确认硬件就绪（服务器/GPU/存储）"]
+  end
+  A0 --> A1["下一步"]
+\`\`\`
+
+时序图的 opt / alt / loop 框线必须和背景拉开对比（labelBoxBorderColor 不能退回 --border）：
+
+\`\`\`mermaid
+sequenceDiagram
+  participant A as 客户端
+  participant B as 服务端
+  opt 可选路径
+    A->>B: 发送请求
+  end
+  alt 成功
+    B->>A: 返回结果
+  else 失败
+    B->>A: 返回错误
+  end
+  loop 重试
+    A->>B: 再试一次
+  end
+\`\`\`
 `
 
 /** 没有空格、连字符、斜杠，UAX 断行点为空。用来把「放不进栏宽」变成可见的样例。 */

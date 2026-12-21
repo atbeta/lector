@@ -1945,12 +1945,15 @@ const summary = {
     const clipped = await page.evaluate(() => {
       const bad = []
       for (const fo of document.querySelectorAll('.mermaid-diagram .mermaid-svg svg foreignObject')) {
-        const div = fo.querySelector('div')
-        if (!div) continue
-        const over = div.getBoundingClientRect().height - fo.getBoundingClientRect().height
-        if (over > 1) {
-          bad.push({ text: div.textContent.slice(0, 24), over: Math.round(over) })
+        const fr = fo.getBoundingClientRect()
+        let worst = null
+        for (const el of fo.querySelectorAll('div, span, p')) {
+          const over = el.getBoundingClientRect().bottom - fr.bottom
+          if (over > 1 && (!worst || over > worst.over)) {
+            worst = { text: el.textContent.slice(0, 24), over: Math.round(over) }
+          }
         }
+        if (worst) bad.push(worst)
       }
       return bad
     })
@@ -1963,6 +1966,49 @@ const summary = {
       )
     } else {
       note('info', 'mermaid 标签无裁字：所有 foreignObject 都装得下自己的文字')
+    }
+    // 时序图的 opt/alt/loop 框线用 labelBoxBorderColor：它曾经绑到 --border，
+    // 在白底上只有 1.2:1 的对比度，几乎看不见。用对比度 ≥ 3 兜底（非文本图形）。
+    const seqFrame = await page.evaluate(() => {
+      const svg = [...document.querySelectorAll('.mermaid-diagram .mermaid-svg svg')].find((s) =>
+        s.querySelector('.loopLine'),
+      )
+      if (!svg) return { missing: true }
+      const line = svg.querySelector('.loopLine')
+      const parse = (s) => {
+        const m = s.match(/rgba?\(([^)]+)\)/)
+        if (!m) return null
+        const p = m[1].split(',').map(Number)
+        return [p[0], p[1], p[2]]
+      }
+      const lum = (rgb) => {
+        const f = (v) => {
+          const s = v / 255
+          return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * f(rgb[0]) + 0.7152 * f(rgb[1]) + 0.0722 * f(rgb[2])
+      }
+      const contrast = (a, b) => {
+        const [l1, l2] = [lum(a), lum(b)].sort((x, y) => y - x)
+        return Math.round(((l1 + 0.05) / (l2 + 0.05)) * 100) / 100
+      }
+      const cardToken = getComputedStyle(document.documentElement).getPropertyValue('--card').trim()
+      const card = parse(`rgb(${cardToken.split(/\s+/).join(', ')})`)
+      const stroke = parse(getComputedStyle(line).stroke)
+      return {
+        stroke: getComputedStyle(line).stroke,
+        contrast: stroke && card ? contrast(stroke, card) : null,
+      }
+    })
+    if (seqFrame.missing) {
+      note('warn', 'mermaid 样例里没有时序图，跳过 opt/alt/loop 框线对比检查')
+    } else if (seqFrame.contrast !== null && seqFrame.contrast < 3) {
+      note(
+        'error',
+        `时序图 opt/alt/loop 框线对比度只有 ${seqFrame.contrast}:1（${seqFrame.stroke} 对 --card），需要 ≥ 3:1`,
+      )
+    } else {
+      note('info', `时序图框线：${seqFrame.stroke}，对纸面对比度 ${seqFrame.contrast}:1`)
     }
     await page.click('.mermaid-diagram')
     await page.waitForTimeout(500)

@@ -111,7 +111,9 @@ function themeVariablesFor(theme: 'light' | 'dark'): Record<string, string> {
   const card = t('--card', dark ? '#202020' : '#ffffff')
   const ink = t('--foreground', dark ? '#f4f4f6' : '#101014')
   const line = t('--muted-foreground', dark ? '#9e9ea8' : '#5c5c66')
-  const border = t('--border', dark ? '#38383f' : '#e0e0e4')
+  // 图表的结构线要能看清：--border 是画在纸面上的细描边，放到白底/暗底图里
+  // 会淡到几乎消失（时序图 opt/alt/loop 的框线尤其明显）。用 border-strong。
+  const borderStrong = t('--border-strong', dark ? '#7e7b74' : '#8c8880')
   // 图表强调色：读 --content-accent。
   // 以前这里写死靛蓝，理由是「--primary 在默认主题里是暖黑，绑它图就永远是灰的」。
   // 那个理由只对默认/focus 成立，代价却是所有主题共用一支靛蓝——米黄纸面上的一张
@@ -149,7 +151,7 @@ function themeVariablesFor(theme: 'light' | 'dark'): Record<string, string> {
     secondaryColor: secondary,
     tertiaryColor: tertiary,
     clusterBkg: clusterTint,
-    clusterBorder: border,
+    clusterBorder: borderStrong,
     edgeLabelBackground: card,
     titleColor: ink,
     // 时序图
@@ -159,7 +161,9 @@ function themeVariablesFor(theme: 'light' | 'dark'): Record<string, string> {
     signalColor: line,
     signalTextColor: ink,
     labelBoxBkgColor: card,
-    labelBoxBorderColor: border,
+    // mermaid 默认主题把时序图框线绑到 actorBorder；我们也用主强调色，
+    // 让 opt/alt/loop 的虚线框与人物框同一支色，而不是融进背景。
+    labelBoxBorderColor: diagramAccent,
     labelTextColor: ink,
     loopTextColor: ink,
     noteBkgColor: noteBkg,
