@@ -20,6 +20,12 @@ Entries for the next release are collected under `## Unreleased`; when cutting a
 version, rename it to `## vX.Y.Z (YYYY-MM-DD)` — `tools/release.mjs` looks the
 release notes up by that header.
 
+## v0.40.1 (2026-12-21)
+
+### Fixed
+
+- fix(mermaid): restore label clipping and raise outline contrast
+
 ## v0.40.0 (2026-12-19)
 
 ### Added
