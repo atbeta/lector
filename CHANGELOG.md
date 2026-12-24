@@ -20,6 +20,16 @@ Entries for the next release are collected under `## Unreleased`; when cutting a
 version, rename it to `## vX.Y.Z (YYYY-MM-DD)` — `tools/release.mjs` looks the
 release notes up by that header.
 
+## v0.41.0 (2026-12-25)
+
+### Added
+
+- feat(editor): add table row and column menus and multiline cells
+
+### Fixed
+
+- fix(editor): dismiss context menus when the document scrolls
+
 ## v0.40.1 (2026-12-21)
 
 ### Fixed
