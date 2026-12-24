@@ -1114,6 +1114,22 @@ const summary = {
       page.evaluate(() =>
         [...document.querySelectorAll('.context-menu .context-item')].map((b) => b.textContent),
       )
+    // 图片查看器关闭后仍在 DOM 中。正文和源码滚动时，悬在原位置的菜单都应收起。
+    const checkMenuScroll = async (label, scroller, keepOpen = false) => {
+      const menu = page.locator('.context-menu')
+      await menu.waitFor({ state: 'visible', timeout: 2000 })
+      const moved = await page.locator(scroller).evaluate((el) => {
+        const before = el.scrollTop
+        const step = 16
+        el.scrollTop += before >= step ? -step : step
+        return before !== el.scrollTop
+      })
+      if (!moved) note('error', `${label}滚动检查未产生实际位移`)
+      await page.waitForTimeout(100)
+      if ((await menu.isVisible()) !== keepOpen) {
+        note('error', `${label}滚动后菜单${keepOpen ? '被误关' : '未收起'}`)
+      }
+    }
     const rightClick = async (sel, pos) => {
       const el = page.locator(sel).first()
       await el.scrollIntoViewIfNeeded()
@@ -1126,6 +1142,9 @@ const summary = {
       await page.waitForTimeout(220)
       return true
     }
+
+    await page.click('.reading-prose img')
+    await checkMenuScroll('图片', '#content')
 
     // 块菜单
     await rightClick('#content .block[data-kind="paragraph"]')
@@ -1159,12 +1178,8 @@ const summary = {
     await page.keyboard.press('Escape')
     await page.waitForTimeout(150)
 
-    // 编辑态菜单
-    await rightClick('#content .block[data-kind="paragraph"]', { x: 460, y: 300 })
-    await page.evaluate(() => {
-      const b = [...document.querySelectorAll('#content .block')].find((x) => x.dataset.kind === 'paragraph')
-      b?.click()
-    })
+    // 编辑态菜单：用真实左键进入段落，清除 WebKit 右键选中的词。
+    await page.locator('#content .block[data-kind="paragraph"]').first().click({ position: { x: 12, y: 12 } })
     await page.waitForTimeout(350)
     // 先滚进视口并等滚动停下，再右键。
     // playwright 的 click() 会自己 scrollIntoViewIfNeeded，而正文滚动会关闭右键菜单
@@ -1262,7 +1277,7 @@ const summary = {
     const tableSel = '#content .block[data-kind="table"]'
     await setMode('edit')
     const tableEdit = await openMenuOn(tableSel)
-    await page.keyboard.press('Escape')
+    await checkMenuScroll('正文', '#content')
     await page.waitForTimeout(200)
     const blankEdit = await openBlankMenu()
     await page.keyboard.press('Escape')
@@ -1380,9 +1395,8 @@ const summary = {
       }
       if ((await cell(2, 2).inputValue()) !== '甲\n乙') note('error', '移动和插入行列后多行内容错位')
       await cell(2, 2).click({ button: 'right' })
-      // WebKit 窄窗下后台正文偶有 1px 滚动，不能带走弹窗里的菜单。
-      await page.locator('#content').evaluate((el) => { el.scrollTop += el.scrollTop > 0 ? -1 : 1 })
-      await page.waitForTimeout(100)
+      // WebKit 窄窗下后台正文偶有滚动，不能带走弹窗里的菜单。
+      await checkMenuScroll('表格弹窗后台正文', '#content', true)
       if ((await page.locator('.context-item[data-danger=true]').count()) !== 2) {
         note('error', '单元格右键缺少行列操作')
       }
@@ -1394,6 +1408,8 @@ const summary = {
       if ((await cell(1, 1).inputValue()) !== '甲\n乙') note('error', '删除行列后多行内容错位')
       for (let i = 0; i < 14; i++) await page.locator('.table-editor-add-row').click()
       const gridBody = page.locator('.table-editor-body')
+      await menu('col', 2)
+      await checkMenuScroll('表格弹窗内部', '.table-editor-body')
       await gridBody.evaluate((el) => { el.scrollTop = 120 })
       await page.waitForTimeout(80)
       await menu('col', 2)
@@ -1447,6 +1463,8 @@ const summary = {
     {
       await setMode('source')
       await page.waitForSelector('#content .source-doc-host .cm-content', { timeout: 3000 })
+      await page.locator('.source-doc-host .cm-scroller').click({ button: 'right' })
+      await checkMenuScroll('源码', '.source-doc-host .cm-scroller')
       const sourceText = () => page.locator('#content .source-doc-host .cm-content').innerText()
       const before = await sourceText()
       const hasBlank = await page.evaluate(() =>

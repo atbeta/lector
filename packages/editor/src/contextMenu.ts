@@ -230,7 +230,8 @@ export function showContextMenu(
   document.addEventListener('mousedown', onDown, true)
   document.addEventListener('keydown', onKey, true)
   // 模态框由自己的滚动容器收起菜单。后台正文在 WebKit 上可能微调滚动位置。
-  if (!document.querySelector('[role="dialog"][aria-modal="true"]')) {
+  // 图片查看器常驻 DOM，关闭时只设置 hidden，不能挡住正文的滚动监听。
+  if (!document.querySelector('[role="dialog"][aria-modal="true"]:not([hidden])')) {
     window.addEventListener('scroll', onScroll, true)
   }
   window.addEventListener('resize', close)
