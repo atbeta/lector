@@ -299,6 +299,14 @@ test('普通段落里的软换行也保留为文本换行（默认显示由 CSS 
   expect(html).toContain('打开即读，\n就地编辑')
 })
 
+test('独立的纯 br 块渲染空行，混有其他内容或属性的 HTML 块继续转义', () => {
+  expect(renderMd('<br />')).toBe('<br />')
+  expect(renderMd('<br>\n<BR/>')).toBe('<br /><br />')
+  expect(renderMd('<br onclick="x">')).toContain('&lt;br')
+  expect(renderMd('<br>\n<script>alert(1)</script>')).toContain('&lt;script&gt;')
+  expect(renderMd('| A<br/>B |\n|---|\n| 甲<br />乙 |')).toContain('<td>甲<br />乙</td>')
+})
+
 test('硬换行（行尾两空格）在段落里照旧换行，不受上面那条影响', () => {
   const html = renderMd('第一行  \n第二行')
   expect(html).toContain('第一行<br />第二行')

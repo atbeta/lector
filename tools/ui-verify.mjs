@@ -1311,7 +1311,9 @@ const summary = {
 
     // 表格草稿：Esc 取消，「完成」才提交。按钮语义与键盘预期必须一致。
     {
-      await page.locator(`${tableSel} .table-wrap`).click()
+      const clicked = page.locator(`${tableSel} tbody tr`).nth(1).locator('td').nth(2)
+      const originalAlign = await clicked.getAttribute('data-align')
+      await clicked.click()
       await page.waitForSelector('.table-editor-card')
       await page.waitForFunction(() => document.querySelector('.table-editor-card')?.contains(document.activeElement))
       const tableDialog = await page.evaluate(() => ({
@@ -1322,22 +1324,123 @@ const summary = {
       if (tableDialog.role !== 'dialog' || !tableDialog.title || !tableDialog.focusInside) {
         note('error', `表格弹窗缺少对话框语义或初始焦点：${JSON.stringify(tableDialog)}`)
       }
+      const cell = (row, col) => page.locator(`.table-editor-grid textarea[data-row="${row}"][data-col="${col}"]`)
+      const controls = (axis) => page.locator(`.table-editor-op[data-axis="${axis}"]`)
+      const menu = (axis, i) => controls(axis).nth(i).click()
+      const item = (i) => page.locator('.context-menu .context-item').nth(i)
+      const first = cell(0, 0)
+      const alignment = page.locator('.context-choices [role="menuitemradio"]')
+      if (!(await cell(1, 2).evaluate((ta) => ta === document.activeElement))) {
+        note('error', '表格弹窗没有聚焦正文点中的单元格')
+      }
+      await menu('col', 2)
+      await alignment.nth(2).click()
+      for (const row of [-1, 0, 1]) {
+        if ((await cell(row, 2).evaluate((ta) => getComputedStyle(ta).textAlign)) !== 'center') {
+          note('error', '列对齐未即时应用到表头和正文')
+        }
+      }
+      await menu('col', 2)
+      if (await alignment.nth(2).getAttribute('aria-checked') !== 'true') note('error', '列菜单未标选当前对齐方式')
+      await alignment.nth(0).click()
+      await cell(1, 2).fill('85%')
+      if ((await cell(1, 2).evaluate((ta) => getComputedStyle(ta).textAlign)) !== 'right') {
+        note('error', '恢复自动对齐后数字没有靠右')
+      }
+      const viewport = page.viewportSize()
+      await first.fill('窄窗口折行校验'.repeat(4))
+      await page.setViewportSize({ width: 600, height: 560 })
+      await page.waitForTimeout(200)
+      if (await first.evaluate((ta) => ta.scrollHeight > ta.clientHeight)) {
+        note('error', '窗口缩窄后表格单元格文字被截断')
+      }
+      await page.setViewportSize(viewport)
+      await first.fill('甲')
+      await first.press('Shift+Enter')
+      await page.keyboard.insertText('乙')
+      if ((await first.inputValue()) !== '甲\n乙') note('error', '表格 Shift+Enter 没有在格内换行')
+      await first.press(`${MOD}+Enter`)
+      if ((await cell(1, 0).inputValue()) !== '') note('error', '表格主修饰键 + Enter 没有向下插入空行')
+      for (const axis of ['row', 'col']) {
+        const markerRow = axis === 'row' ? 0 : 2
+        await cell(markerRow, 0).click()
+        await controls(axis).last().click()
+        if (!(await item(3).isDisabled())) note('error', `表格 ${axis} 末项仍能向后移动`)
+        await page.keyboard.press('Escape')
+        await menu(axis, 0)
+        if (!(await item(2).isDisabled())) note('error', `表格 ${axis} 首项仍能向前移动`)
+        await item(3).click()
+        const focused = axis === 'row' ? cell(1, 0) : cell(2, 1)
+        if (!(await focused.evaluate((ta) => ta === document.activeElement))) {
+          note('error', `表格移动 ${axis} 后焦点没有跟随`)
+        }
+        await menu(axis, 0)
+        await page.keyboard.press('ArrowDown')
+        await page.keyboard.press('Enter')
+      }
+      if ((await cell(2, 2).inputValue()) !== '甲\n乙') note('error', '移动和插入行列后多行内容错位')
+      await cell(2, 2).click({ button: 'right' })
+      // WebKit 窄窗下后台正文偶有 1px 滚动，不能带走弹窗里的菜单。
+      await page.locator('#content').evaluate((el) => { el.scrollTop += el.scrollTop > 0 ? -1 : 1 })
+      await page.waitForTimeout(100)
+      if ((await page.locator('.context-item[data-danger=true]').count()) !== 2) {
+        note('error', '单元格右键缺少行列操作')
+      }
+      await page.keyboard.press('Escape')
+      for (const axis of ['row', 'col']) {
+        await menu(axis, 0)
+        await page.locator('.context-item[data-danger=true]').click()
+      }
+      if ((await cell(1, 1).inputValue()) !== '甲\n乙') note('error', '删除行列后多行内容错位')
+      for (let i = 0; i < 14; i++) await page.locator('.table-editor-add-row').click()
+      const gridBody = page.locator('.table-editor-body')
+      await gridBody.evaluate((el) => { el.scrollTop = 120 })
+      await page.waitForTimeout(80)
+      await menu('col', 2)
+      await alignment.nth(2).click()
+      if (!(await gridBody.evaluate((el) => {
+        const top = el.querySelector('thead').getBoundingClientRect().top
+        const edge = el.getBoundingClientRect().top + parseFloat(getComputedStyle(el).paddingTop)
+        return el.scrollTop === 120 && Math.abs(top - edge) < 3
+      }))) note('error', '长表调整列对齐后滚动位置跳动或表头未固定')
       const marker = '取消时不应提交'
       await page.locator('.table-editor-grid textarea').first().fill(marker)
       await page.keyboard.press('Escape')
       await page.waitForTimeout(250)
       const cancelled = await page.locator(tableSel).innerText()
       if (cancelled.includes(marker)) note('error', '表格按 Esc 后草稿仍被写回（取消与完成语义反了）')
+      if (await clicked.getAttribute('data-align') !== originalAlign) note('error', '取消后列对齐仍被写回')
 
       await page.locator(`${tableSel} .table-wrap`).click()
       await page.waitForSelector('.table-editor-card')
       await page.locator('.table-editor-grid textarea').first().fill(marker)
+      await first.fill('多行\n内容')
+      await menu('col', 1)
+      await alignment.nth(2).click()
       await page.locator('.table-editor-card .btn-primary').click()
       await page.waitForTimeout(300)
       const committed = await page.locator(tableSel).innerText()
       if (!committed.includes(marker)) note('error', '表格点「完成」后没有提交网格草稿')
+      if (!(await page.locator(`${tableSel} td br`).count())) note('error', '单元格的多行内容预览没有换行')
+      if (await page.locator(`${tableSel} thead th`).nth(1).getAttribute('data-align') !== 'center') {
+        note('error', '完成后表格预览没有按列居中')
+      }
+      await page.locator(`${tableSel} .table-wrap`).click()
+      if ((await first.inputValue()) !== '多行\n内容') note('error', '再次打开表格后格内换行丢失')
+      await page.locator('.table-editor-card .btn-ghost').last().click()
+      const tableSource = page.locator(`${tableSel} .cm-content`)
+      if (!(await tableSource.innerText()).includes(':---:')) note('error', '表格源码缺少居中标记')
+      if (!(await tableSource.innerText()).includes('多行<br />内容')) note('error', '表格源码换行没有编码为 br')
+      await tableSource.locator('.cm-line').nth(2).click({ position: { x: 15, y: 8 } })
+      if (await page.locator('.table-editor-card').count()) {
+        note('error', '点击表格块源码再次打开了网格弹窗')
+        await page.keyboard.press('Escape')
+      }
+      await page.keyboard.press('Escape')
+      await page.waitForSelector(`${tableSel} .table-wrap`)
       await page.keyboard.press(`${MOD}+z`)
       await page.waitForTimeout(300)
+      if ((await page.locator(tableSel).innerText()).includes(marker)) note('error', '表格提交未能整次撤销')
     }
 
     // ── 源码档：整篇一份编辑器。删几个字再撤销，历史跨过原来的块界。

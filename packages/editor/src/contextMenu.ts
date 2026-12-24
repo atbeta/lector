@@ -7,12 +7,16 @@
 // 关闭路径必须齐全：选中一项、点外面、Esc、滚动、窗口失焦。
 // 「菜单关不掉」比没有菜单更让人恼火。
 
+import { iconSvg } from './icons.ts'
+
 export interface ContextMenuItem {
   /** 分隔线（在这一项之前画一条） */
   separatorBefore?: boolean
   label?: string
   /** 右侧灰字提示，如快捷键 */
   hint?: string
+  /** 一组互斥选项，横排显示，label 用作组名。 */
+  choices?: { label: string; icon?: string; checked: boolean; run: () => void }[]
   /** 危险动作（删除类）用红色文字 */
   danger?: boolean
   disabled?: boolean
@@ -37,6 +41,7 @@ export function hideContextMenu(): void {
   panel.replaceChildren()
   detach?.()
   detach = null
+  if (anchorEl?.hasAttribute('aria-expanded')) anchorEl.setAttribute('aria-expanded', 'false')
   anchorEl = null
 }
 
@@ -62,6 +67,7 @@ export function showContextMenu(
   hideContextMenu()
   if (items.length === 0) return
   anchorEl = anchor ?? null
+  if (anchorEl?.hasAttribute('aria-expanded')) anchorEl.setAttribute('aria-expanded', 'true')
 
   const el = document.createElement('div')
   el.className = 'context-menu'
@@ -76,6 +82,42 @@ export function showContextMenu(
       el.appendChild(sep)
     }
     if (!item.label) continue
+    if (item.choices) {
+      const group = document.createElement('div')
+      group.className = 'context-choices'
+      group.setAttribute('role', 'group')
+      group.setAttribute('aria-label', item.label)
+      const caption = document.createElement('div')
+      caption.textContent = item.label
+      group.appendChild(caption)
+      for (const choice of item.choices) {
+        const btn = document.createElement('button')
+        btn.type = 'button'
+        btn.setAttribute('role', 'menuitemradio')
+        btn.setAttribute('aria-checked', String(choice.checked))
+        btn.setAttribute('aria-label', choice.label)
+        btn.title = choice.label
+        if (choice.icon) btn.innerHTML = iconSvg(choice.icon, 16)
+        else btn.textContent = choice.label
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation()
+          hideContextMenu()
+          choice.run()
+        })
+        buttons.push(btn)
+        group.appendChild(btn)
+      }
+      group.addEventListener('keydown', (e) => {
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+        e.preventDefault()
+        const options = [...group.querySelectorAll('button')]
+        const i = options.indexOf(document.activeElement as HTMLButtonElement)
+        const next = i + (e.key === 'ArrowLeft' ? -1 : 1)
+        options[(next + options.length) % options.length]?.focus()
+      })
+      el.appendChild(group)
+      continue
+    }
     const btn = document.createElement('button')
     btn.type = 'button'
     btn.className = 'context-item'
@@ -156,7 +198,7 @@ export function showContextMenu(
     // 焦点没被接管时（就是上面有选区那条路），按键会照常落进正文：第一下按键只负责
     // 收菜单并吃掉这一次，别让它改动文档——原生右键菜单就是这个行为。
     // 修饰键组合（⌘C 之类）放行：那是用户明确想要的。
-    if (document.activeElement !== el) {
+    if (document.activeElement !== el && !el.contains(document.activeElement)) {
       if (e.metaKey || e.ctrlKey || e.altKey) return
       e.preventDefault()
       e.stopPropagation()
@@ -187,7 +229,10 @@ export function showContextMenu(
 
   document.addEventListener('mousedown', onDown, true)
   document.addEventListener('keydown', onKey, true)
-  window.addEventListener('scroll', onScroll, true)
+  // 模态框由自己的滚动容器收起菜单。后台正文在 WebKit 上可能微调滚动位置。
+  if (!document.querySelector('[role="dialog"][aria-modal="true"]')) {
+    window.addEventListener('scroll', onScroll, true)
+  }
   window.addEventListener('resize', close)
   window.addEventListener('blur', close)
   detach = () => {

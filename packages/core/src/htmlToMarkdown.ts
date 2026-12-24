@@ -367,7 +367,7 @@ function linkMarkdown(el: HtmlElement, inner: string): string {
   return `[${text}](${wrapDestination(href)}${title})`
 }
 
-function inlineMarkdown(nodes: HtmlNode[]): string {
+function inlineMarkdown(nodes: HtmlNode[], inTable = false): string {
   let out = ''
   for (const node of nodes) {
     if (node.kind === 'text') {
@@ -380,7 +380,8 @@ function inlineMarkdown(nodes: HtmlNode[]): string {
     const name = node.name
     if (DROP_TAGS.has(name)) continue
     if (name === 'br') {
-      out += '\\\n' // 硬换行
+      // 表格一行必须写在同一物理行内，不能让后面的空白折叠留下孤立的反斜杠。
+      out += inTable ? '<br />' : '\\\n'
       continue
     }
     if (name === 'img') {
@@ -397,7 +398,7 @@ function inlineMarkdown(nodes: HtmlNode[]): string {
       out += codeSpan(collapseWhitespace(rawText(node)))
       continue
     }
-    const inner = inlineMarkdown(node.children)
+    const inner = inlineMarkdown(node.children, inTable)
     switch (name) {
       case 'strong':
       case 'b':
@@ -561,7 +562,7 @@ function collectRows(el: HtmlElement, rows: TableRow[]): void {
     rows.push({
       header: cells.some((c) => c.name === 'th'),
       cells: cells.map((c) =>
-        finishInline(inlineMarkdown(c.children)).replace(/\n/g, ' ').replace(/\|/g, '\\|'),
+        finishInline(inlineMarkdown(c.children, true)).replace(/\n/g, ' ').replace(/\|/g, '\\|'),
       ),
     })
     return

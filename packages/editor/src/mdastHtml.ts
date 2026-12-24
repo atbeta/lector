@@ -769,7 +769,9 @@ function blockToHtml(n: Node): string {
       return `<div class="footnote-definition" id="fn-${fid}"><span class="footnote-definition-anchor">${esc(n.label ?? n.identifier ?? '')}</span><div class="footnote-definition-body">${body}<a class="footnote-backref" href="#fnref-${fid}" aria-label="${esc(t('footnoteBack'))}">${iconSvg('backref', 12)}</a></div></div>`
     }
     case 'html': {
-      // 块级 HTML：lone <img> / details 白名单放行，其余安全降级为等宽源码
+      // 只接受整块都是无属性换行的情况，混入其他 HTML 仍走下面的白名单。
+      const value = n.value ?? ''
+      if (/^\s*(?:<br\s*\/?>\s*)+$/i.test(value)) return '<br />'.repeat(value.match(/<br/gi)!.length)
       const img = renderHtmlImg(n.value ?? '')
       if (img) return img
       const details = renderDetailsBlock(n.value ?? '')

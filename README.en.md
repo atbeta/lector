@@ -77,8 +77,12 @@ their own without repainting the page. Saving is atomic — temp file plus
 
 The things you expect from a desktop Markdown editor — Lector does them:
 
-- **Popup table editing.** Click a table and edit it as a real grid (a
-  dependency-free DOM rewrite); no more counting pipes in `| --- | --- |`.
+- **Popup table editing.** In Edit mode, click a table. Click `⋯` beside a row
+  or above a column, or right-click a cell to insert, move, or delete rows
+  and columns. The clicked cell gets focus and the header stays visible as you
+  scroll. The column menu offers automatic, left, center, and right alignment.
+  Press `Shift+Enter`
+  for a line break in a cell or `Cmd/Ctrl+Enter` to insert a row below.
 - **Checkboxes.** Click an empty task box to tick it, without dropping to source.
 - **Mermaid.** Inline rendering, click to zoom, copy / export PNG / JPEG / SVG,
   and a live preview while you edit — change a line, watch the diagram update.

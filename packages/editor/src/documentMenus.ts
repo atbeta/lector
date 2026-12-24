@@ -4,6 +4,7 @@ import { htmlForClipboard, safeHref } from './mdastHtml.ts'
 import { copyText, showToast } from './feedback.ts'
 import { showContextMenu, hideContextMenu, isContextMenuOpenFor, type ContextMenuItem } from './contextMenu.ts'
 import { resolveMenuDecision, withSelectionActions } from './menuTarget.ts'
+import { tableCellMenuItems, tablePositionAt, type TablePosition } from './tableEditor.ts'
 import { t } from './i18n.ts'
 import { mod, modShift } from './keys.ts'
 import type { DocumentEditor } from './documentEditor.ts'
@@ -113,7 +114,7 @@ export function createDocumentMenus({
   }
 
   /** 预览块上的菜单：整块的读/改动作。 */
-  function blockMenuItems(block: BlockView, el: HTMLElement): ContextMenuItem[] {
+  function blockMenuItems(block: BlockView, el: HTMLElement, cell?: TablePosition): ContextMenuItem[] {
     const preview = el.querySelector('.preview')
     const raw = block.raw
     // 源码档没有 .preview，而「纯文本」在那里就是源码本身——早先这里只读
@@ -124,7 +125,7 @@ export function createDocumentMenus({
     const plain = selection || preview?.textContent || raw
     const tableItems: ContextMenuItem[] =
       block.kind === 'table'
-        ? [{ label: t('menuEditTable'), mutates: true, run: () => editor.operations.openTableForBlock(block) }]
+        ? [{ label: t('menuEditTable'), mutates: true, run: () => editor.operations.openTableForBlock(block, cell) }]
         : []
     return [
       ...tableItems,
@@ -198,12 +199,12 @@ export function createDocumentMenus({
    * 返回 false 让右键那条路继续往下走（落到「段间空白」菜单），
    * 不能悄悄吞掉——右键本来就没有反馈，吞了等于点了没反应。
    */
-  function openBlockMenu(blockEl: HTMLElement, x: number, y: number): boolean {
+  function openBlockMenu(blockEl: HTMLElement, x: number, y: number, cell?: TablePosition): boolean {
     const id = blockEl.dataset.blockId
     const block = id ? editor.getSession().blocks.find((b) => b.id === id) : undefined
     // unknown 类是解析不出内容的块，给它一份「复制/删除本块」菜单只会让人误判
     if (!block || block.kind === 'unknown' || block.kind === 'pending') return false
-    const items = forMode(blockMenuItems(block, blockEl))
+    const items = forMode(blockMenuItems(block, blockEl, cell))
     // 只读档过滤后可能一个都不剩（理论上不会：复制三项永远在），那就别弹空菜单
     if (items.length === 0) return false
     appendSelectionItems(items)
@@ -273,6 +274,7 @@ export function createDocumentMenus({
           else document.execCommand('selectAll')
         },
       },
+      ...tableCellMenuItems(field),
     ]
   }
 
@@ -425,7 +427,7 @@ export function createDocumentMenus({
 
       case 'block':
         // openBlockMenu 自己判断这个块有没有可给的菜单；给不出就落到下面的留白分支
-        if (blockEl && openBlockMenu(blockEl, e.clientX, e.clientY)) return
+        if (blockEl && openBlockMenu(blockEl, e.clientX, e.clientY, tablePositionAt(target))) return
         showBlankAreaMenu(target, e)
         return
 

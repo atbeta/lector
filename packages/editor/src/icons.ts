@@ -26,6 +26,9 @@ palette: `<circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.
   alertCaution: `<polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>`,
   chevronUp: `<polyline points="18 15 12 9 6 15"/>`,
   chevronDown: `<polyline points="6 9 12 15 18 9"/>`,
+  alignLeft: `<path d="M3 5h18M3 10h11M3 15h18M3 20h11"/>`,
+  alignCenter: `<path d="M3 5h18M6.5 10h11M3 15h18M6.5 20h11"/>`,
+  alignRight: `<path d="M3 5h18M10 10h11M3 15h18M10 20h11"/>`,
   // 编辑档：铅笔
   pencil: `<path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>`,
   eye: `<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>`,

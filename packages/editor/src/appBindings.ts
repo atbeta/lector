@@ -7,6 +7,7 @@ import { mountTitlebarInset } from './chrome.ts'
 import { openShortcutsPanel } from './shortcutsPanel.ts'
 import { classifyHref, openHref, shouldHandleLinkClick, shouldOpenHref } from './linkOpen.ts'
 import { VIEW_MODES } from './editorChrome.ts'
+import { tablePositionAt } from './tableEditor.ts'
 import { resolveShortcut } from './shortcutDispatch.ts'
 import type { DocumentEditor } from './documentEditor.ts'
 import type { FileController } from './fileController.ts'
@@ -133,7 +134,9 @@ export function bindAppEvents({ editor, files, chrome, outline, menus, insertIma
     // 在那一档弹出网格面板会打断这个承诺——用户点表格想看源码，却拿到一个面板。
     const block = editor.getSession().blocks.find((b) => b.id === id)
     if (block?.kind === 'table' && chrome.getViewMode() === 'edit') {
-      editor.operations.openTableForBlock(block)
+      // 从网格切到块源码后，定位光标和选区都由 CodeMirror 接管。
+      if (editor.getSession().focusedId === id) return
+      editor.operations.openTableForBlock(block, tablePositionAt(e.target))
       return
     }
     editor.focusBlock(id, { mode: 'coords', x: e.clientX, y: e.clientY })

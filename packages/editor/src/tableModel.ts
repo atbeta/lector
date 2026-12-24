@@ -2,7 +2,7 @@
 // 切列走 @lector/core 的 splitTableRow：代码 span 里的 `|` 不是列界。
 // 单元格内其余 `|` 以 `\|` 转义（GFM 惯例）；对齐保留 none / left / center / right。
 
-import { splitTableRow } from '@lector/core'
+import { parseBlockRoots, splitTableRow } from '@lector/core'
 
 export type TableAlign = 'none' | 'left' | 'center' | 'right'
 
@@ -53,15 +53,40 @@ export function tablesEqual(a: ParsedTable, b: ParsedTable): boolean {
   return JSON.stringify(padTable(a)) === JSON.stringify(padTable(b))
 }
 
-function escapeCell(s: string): string {
-  return s.replace(/\|/g, '\\|')
+interface CellNode {
+  type: string
+  value?: string
+  position?: { start: { offset: number }; end: { offset: number } }
+  children?: CellNode[]
 }
 
-function alignDelim(align: TableAlign): string {
-  if (align === 'left') return ':---'
-  if (align === 'right') return '---:'
-  if (align === 'center') return ':---:'
-  return '---'
+/** 只转换解析器识别的 HTML 节点，避免误改代码、反斜杠转义和链接标题。
+ *  仅在填充输入框时解码，没编辑的格子在草稿里保留原来的标签拼法。 */
+export function cellEditorText(value: string): string {
+  if (!/<br\s*\/?>/i.test(value)) return value
+  let start = 0
+  let result = ''
+  function visit(node: CellNode): void {
+    if (node.type === 'html' && node.position && /^<br\s*\/?>$/i.test(node.value ?? '')) {
+      result += value.slice(start, node.position.start.offset) + '\n'
+      start = node.position.end.offset
+    }
+    node.children?.forEach(visit)
+  }
+  const roots = parseBlockRoots(value) as CellNode[]
+  roots.forEach(visit)
+  return result + value.slice(start)
+}
+
+function escapeCell(s: string): string {
+  return s.replace(/\r\n?|\n/g, '<br />').replace(/\|/g, '\\|')
+}
+
+function alignDelim(align: TableAlign, dashes = '---'): string {
+  if (align === 'left') return ':' + dashes
+  if (align === 'right') return dashes + ':'
+  if (align === 'center') return ':' + dashes + ':'
+  return dashes
 }
 
 function serializeRow(cells: string[]): string {
@@ -70,8 +95,28 @@ function serializeRow(cells: string[]): string {
 
 export function serializeTable(table: ParsedTable): string {
   const t = padTable(table)
-  const delim = `| ${t.aligns.map(alignDelim).join(' | ')} |`
+  const delim = `| ${t.aligns.map((align) => alignDelim(align)).join(' | ')} |`
   return [serializeRow(t.header), delim, ...t.body.map(serializeRow)].join('\n')
+}
+
+/** 网格已补齐。只改对齐时共享原来的表头和数据，提交时可以仅改分隔行。 */
+export function setColumnAlign(table: ParsedTable, col: number, align: TableAlign): ParsedTable {
+  if (col < 0 || col >= table.header.length || table.aligns[col] === align) return table
+  const aligns = [...table.aligns]
+  aligns[col] = align
+  return { ...table, aligns }
+}
+
+export function serializeTableEdit(source: string, initial: ParsedTable, draft: ParsedTable): string {
+  if (initial === draft || tablesEqual(initial, draft)) return source
+  if (draft.header === initial.header && draft.body === initial.body) {
+    const lines = source.split('\n')
+    let col = 0
+    lines[1] = lines[1]!.replace(/:?(-+):?/g, (_, dashes: string) => alignDelim(draft.aligns[col++]!, dashes))
+    // 参差表格可能补出了原分隔行里没有的列，此时需要写回完整网格。
+    if (col === draft.aligns.length) return lines.join('\n')
+  }
+  return serializeTable(draft) + (source.endsWith('\n') ? '\n' : '')
 }
 
 /** row = -1 改表头 */
@@ -125,6 +170,19 @@ export function moveRow(table: ParsedTable, from: number, to: number): ParsedTab
   const [row] = body.splice(from, 1)
   body.splice(to, 0, row!)
   return { ...t, body }
+}
+
+/** 表头、分隔行对齐、每条数据必须一起移。 */
+export function moveCol(table: ParsedTable, from: number, to: number): ParsedTable {
+  const t = padTable(table)
+  const n = t.header.length
+  if (from < 0 || from >= n || to < 0 || to >= n || from === to) return t
+  const move = <T>(cells: T[]): T[] => {
+    const [cell] = cells.splice(from, 1)
+    cells.splice(to, 0, cell!)
+    return cells
+  }
+  return { header: move(t.header), aligns: move(t.aligns), body: t.body.map(move) }
 }
 
 /** 至少保留 1 列 */

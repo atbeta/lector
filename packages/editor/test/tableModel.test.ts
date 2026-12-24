@@ -5,17 +5,59 @@ import { describe, expect, test } from 'bun:test'
 import {
   addCol,
   addRow,
+  cellEditorText,
   deleteCol,
   deleteRow,
+  moveCol,
   moveRow,
   padTable,
   parseTable,
   serializeTable,
+  serializeTableEdit,
   setCell,
+  setColumnAlign,
   tablesEqual,
 } from '../src/tableModel.ts'
 
 describe('parseTable / serializeTable', () => {
+  test('四种对齐写回 GFM，单改对齐保留空格、短横线、代码与换行', () => {
+    const source = '名称 |  规格  | 价格 | 备注\n:----- | --- | ---: | :--:\n`a\\|b`| 大<br/>小 | 10 | x\n'
+    const original = parseTable(source.trimEnd().split('\n'))
+    let draft = setColumnAlign(original, 0, 'none')
+    draft = setColumnAlign(draft, 1, 'right')
+    draft = setColumnAlign(draft, 2, 'center')
+    draft = setColumnAlign(draft, 3, 'left')
+    const result = serializeTableEdit(source, original, draft)
+    expect(result).toBe(source.replace(':----- | --- | ---: | :--:', '----- | ---: | :---: | :--'))
+    expect(parseTable(result.split('\n')).aligns).toEqual(['none', 'right', 'center', 'left'])
+    expect(original.aligns).toEqual(['left', 'none', 'right', 'center'])
+    expect(setColumnAlign(original, 4, 'right')).toBe(original)
+    expect(setColumnAlign(original, 0, 'left')).toBe(original)
+  })
+
+  test('对齐跟随列移动，混合编辑仍能还原，撤回对齐后使用原文', () => {
+    const source = '|A|B|\n|---|---|\n|1|2|'
+    const original = parseTable(source.split('\n'))
+    const aligned = setColumnAlign(original, 1, 'center')
+    expect(serializeTableEdit(source, original, setColumnAlign(aligned, 1, 'none'))).toBe(source)
+    const moved = moveCol(setCell(aligned, 0, 1, '一\n二'), 1, 0)
+    expect(serializeTableEdit(source, original, moved)).toBe('| B | A |\n| :---: | --- |\n| 一<br />二 | 1 |')
+  })
+
+  test('只把实际换行标签转成多行文本，代码、转义、属性和链接标题保留', () => {
+    expect(cellEditorText('甲<br>**乙<BR />丙**<br/><br />')).toBe('甲\n**乙\n丙**\n\n')
+    expect(cellEditorText('<br />')).toBe('\n')
+    const literal = '`<br>` ``a`<br />`` \\<br> <br id="x"> [a](x "<br>")'
+    expect(cellEditorText(literal + '<br>尾')).toBe(literal + '\n尾')
+  })
+
+  test('表头和正文多行写回同一物理行，不改相邻格的标签写法', () => {
+    let table = parseTable(['| A | B<br>C |', '|---|---|', '| 1 | 2<BR/>3 |'])
+    table = setCell(table, -1, 0, '一\n二')
+    table = setCell(table, 0, 0, '甲\r\n乙|丙\n')
+    expect(serializeTable(table)).toBe('| 一<br />二 | B<br>C |\n| --- | --- |\n| 甲<br />乙\\|丙<br /> | 2<BR/>3 |')
+  })
+
   test('基本 GFM 表格 roundtrip 单元格与对齐', () => {
     const lines = ['| 名称 | 数量 |', '| :--- | ---: |', '| 苹果 | 3 |']
     const table = parseTable(lines)
@@ -101,6 +143,19 @@ describe('grid mutations', () => {
     expect(t.header).toEqual(['a', 'b', ''])
     expect(t.aligns).toHaveLength(3)
     expect(t.body[0]).toEqual(['1', '2', ''])
+  })
+
+  test('左右移列连同对齐与参差行一起移动，支持在最左侧插入', () => {
+    const t = parseTable(['| a | b | c |', '|:---|---:|:---:|', '| 1 | 2 |', '| X | Y | Z |'])
+    const moved = moveCol(t, 0, 2)
+    expect(moved).toEqual({
+      header: ['b', 'c', 'a'], aligns: ['right', 'center', 'left'], body: [['2', '', '1'], ['Y', 'Z', 'X']],
+    })
+    expect(moveCol(moved, 2, 0)).toEqual(padTable(t))
+    expect(moveCol(t, 0, -1)).toEqual(padTable(t))
+    expect(moveCol(t, 2, 3)).toEqual(padTable(t))
+    expect(deleteCol(addCol(t, 0), 0)).toEqual(padTable(t))
+    expect(addCol(t, 0).header).toEqual(['', 'a', 'b', 'c'])
   })
 
   test('deleteRow 可删到 0 行', () => {

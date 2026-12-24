@@ -9,7 +9,7 @@ import {
   type DefinitionSet,
 } from '@lector/core'
 import type { EditorView } from '@codemirror/view'
-import { openTableEditor } from './tableEditor.ts'
+import { openTableEditor, type TablePosition } from './tableEditor.ts'
 import { t } from './i18n.ts'
 import { modShift } from './keys.ts'
 import { createUndoStack } from './undoStack.ts'
@@ -557,9 +557,10 @@ export function createBlockOperations({
     render()
   }
 
-  function openTableForBlock(block: BlockView): void {
+  function openTableForBlock(block: BlockView, initialCell?: TablePosition): void {
     openTableEditor({
       source: block.raw,
+      initialCell,
       onDone: (md) => applyTableMarkdown(block, md),
       onEditSource: (md) => {
         applyTableMarkdown(block, md)

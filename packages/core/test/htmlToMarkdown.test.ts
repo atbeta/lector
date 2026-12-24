@@ -244,6 +244,13 @@ describe('表格', () => {
     expect(table.children.length).toBe(2)
   })
 
+  test('表格内的硬换行保留为无属性 br，嵌套格式也不切断表格行', () => {
+    const md = htmlToMarkdown(
+      '<table><tr><th>上<br>下</th></tr><tr><td><b>甲<br class="x"/>乙</b><br><br>丙</td></tr></table>',
+    )
+    expect(md).toBe('| 上<br />下 |\n| --- |\n| **甲<br />乙**<br /><br />丙 |')
+  })
+
   test('没有表头时补一行空表头，不吃掉第一条数据', () => {
     const md = htmlToMarkdown('<table><tr><td>a</td><td>1</td></tr></table>')
     const table = mdast(md).children[0]
