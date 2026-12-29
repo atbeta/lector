@@ -1,9 +1,8 @@
 import { EditorView } from '@codemirror/view'
 import { Transaction } from '@codemirror/state'
 import type { EditorState, Text } from '@codemirror/state'
-import { restoreLineEndings } from '@lector/core'
 import { mountEditor, type CmHandle } from './cm.ts'
-import { toCmText } from './sourceText.ts'
+import { toCmText, WholeDocumentText } from './sourceText.ts'
 import type { FindMatch } from './findMatch.ts'
 import { getSettings } from './settings.ts'
 import { closeSelectionBubble, openSelectionBubble } from './selectionBubble.ts'
@@ -38,6 +37,7 @@ export function createSourceEditor({
   onUndoFallback,
   onRedoFallback,
 }: SourceDocumentDeps) {
+  const body = new WholeDocumentText()
   let cm: CmHandle | null = null
   /** 挂上编辑器时的全文。没改过离开源码档就不必重解析块。 */
   let loaded = ''
@@ -65,6 +65,7 @@ export function createSourceEditor({
   function mount(text: string, diskText: string): void {
     // 挂载前的卸载是「切档往返」语义：savedState 要留下来给本次挂载接回
     destroy(true)
+    body.reset(text)
     loaded = text
     diskRaw = diskText
     disk = toCmText(diskText)
@@ -90,7 +91,10 @@ export function createSourceEditor({
         ...(savedState ? { initialState: savedState } : {}),
         onUndoFallback,
         onRedoFallback,
-        onDocChanged,
+        onDocChanged: (changes) => {
+          body.update(changes)
+          onDocChanged()
+        },
         onSelectionChange: (sel) => {
           if (!sel || !cm) {
             closeSelectionBubble()
@@ -129,6 +133,7 @@ export function createSourceEditor({
       changes: { from: 0, to: view.state.doc.length, insert: raw.replace(/\r\n?/g, '\n') },
       annotations: Transaction.addToHistory.of(false),
     })
+    body.reset(raw)
   }
 
   /**
@@ -166,7 +171,7 @@ export function createSourceEditor({
    */
   function editedText(): string {
     if (!cm) return diskRaw
-    return restoreLineEndings(cm.view.state.doc.toString(), diskRaw)
+    return body.serialize(cm.view.state.doc)
   }
 
   /**
@@ -184,6 +189,7 @@ export function createSourceEditor({
   function markSaved(saved: string): void {
     diskRaw = saved
     disk = toCmText(saved)
+    if (!isDirty()) body.reset(saved)
   }
 
   /**
@@ -201,6 +207,8 @@ export function createSourceEditor({
     else if (!keepHistory) savedState = null
     cm?.destroy()
     cm = null
+    body.reset('')
+    diskRaw = loaded = ''
     disk = null
     mounted = null
     contentEl.classList.remove('source-doc')

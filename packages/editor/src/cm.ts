@@ -5,7 +5,7 @@ import { keymap, lineNumbers, EditorView, highlightWhitespace } from '@codemirro
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
-import { EditorState, Prec, type Extension } from '@codemirror/state'
+import { EditorState, Prec, type ChangeDesc, type Extension } from '@codemirror/state'
 import { htmlToMarkdown } from '@lector/core'
 import { expandFence, linkifyPastedUrl, toggleWrap } from './wrap.ts'
 import { toCmText } from './sourceText.ts'
@@ -53,7 +53,7 @@ export interface EditorialConfig {
   }
   /**
    * 大文件模式：文档可能几十 MB，逐键 `doc.toString()` 复制整篇会直接卡死。
-   * 打开后 onChange 不再收到文本，只在每次变更时触发 onDocChanged（无参）；
+   * 打开后 onChange 不再收到文本，只在每次变更时触发 onDocChanged（变更范围）；
    * 需要全文时（保存）调用方自己从 view.state.doc.toString() 取一次。
    *
    * 这是**性能**开关，不是「整篇一份 CM」的同义词——源码档也是整篇一份，
@@ -76,7 +76,7 @@ export interface EditorialConfig {
    * 给了它就说明调用方要的是「变了」这个信号，不是整篇文本——整篇 toString 是
    * O(n) 复制，逐键调用会卡死。大文件与源码档都是整篇一份 CM，都走这条。
    */
-  onDocChanged?: () => void
+  onDocChanged?: (changes: ChangeDesc) => void
   /**
    * 这块上次失焦时留下的状态。文档和 raw 一致才用，撤销栈因此能跨过切块。
    * 恢复时用 fromJSON 只搬正文、选区和历史字段，其余全部按本次挂法的
@@ -275,7 +275,7 @@ export function mountEditor(
       if (update.docChanged) {
         // 谁给了 onDocChanged 谁就只要「变了」这个信号：整篇 toString 是 O(n) 复制，
         // 逐键调用会卡死（大文件、源码档都是整篇一份 CM）。
-        if (config.onDocChanged) config.onDocChanged()
+        if (config.onDocChanged) config.onDocChanged(update.changes.desc)
         // largeDocument 模式下不给全文：那条路的前提就是逐键不复制整篇。
         else if (!config.largeDocument) onChange(update.state.doc.toString())
       }

@@ -1,12 +1,14 @@
-import { applyEncoding } from '@lector/core'
+import { createDocumentSave } from './documentSave.ts'
+import { documentVersion, sameVersion } from './documentSession.ts'
 import {
   detectEnv,
+  takePendingOpen,
   pickAndRead,
   pickSavePath,
   read,
   save,
   watch,
-  type SaveResult,
+  type ReadResult,
   bindDocument,
   recentList,
   recentClear,
@@ -22,15 +24,16 @@ import { resolvedAppName } from './appInfo.ts'
 import { getSettings, setSettings } from './settings.ts'
 import { pushRecentApp } from '@lector/core'
 import { showToast } from './feedback.ts'
-import { chooseConflict, confirmDiscard, showDialog } from './dialog.ts'
+import { confirmDiscard, showDialog } from './dialog.ts'
 import { renderEmptyState as renderEmptyStateView, renderLoadingState as renderLoadingStateView } from './loadState.ts'
 import { t } from './i18n.ts'
 import type { DocumentEditor } from './documentEditor.ts'
 import type { EditorChrome } from './editorChrome.ts'
-import type { RecoveryController } from './recoveryController.ts'
+import { createRecoveryController } from './recoveryController.ts'
 
 const defaultFileIO = {
   detectEnv,
+  takePendingOpen,
   pickAndRead,
   pickSavePath,
   read,
@@ -49,13 +52,16 @@ const defaultFileIO = {
 export type FileIO = typeof defaultFileIO
 
 interface FileControllerDeps {
-  editor: Pick<DocumentEditor, 'getSession' | 'getNormalizedText' | 'retargetSource' | 'markSaved' | 'setSaving' | 'resetDocument' | 'clearBlocks' | 'clearBlockElements' | 'markDirty' | 'loadSession' | 'acceptDiskMtime'>
+  editor: Pick<DocumentEditor,
+    'getSession' | 'captureSave' | 'markSaved' | 'setSaving' | 'resetDocument' |
+    'loadSession' | 'acceptDiskMtime' | 'isLarge' | 'restoreDraft' | 'draftText' | 'onContentChange'>
   chrome: Pick<EditorChrome, 'elements' | 'setDocPresent' | 'renderStatus'>
-  recovery: Pick<RecoveryController, 'inspect' | 'hideRecoveryBar'>
   io?: FileIO
 }
 
-export function createFileController({ editor, chrome, recovery, io = defaultFileIO }: FileControllerDeps) {
+export function createFileController({ editor, chrome, io = defaultFileIO }: FileControllerDeps) {
+  const recovery = createRecoveryController(editor)
+
   /**
    * 磁盘版本与本地改动冲突时的提示条（浮在顶栏下方，不插进正文流）。
    *
@@ -69,15 +75,27 @@ export function createFileController({ editor, chrome, recovery, io = defaultFil
   /** 提示条当前代表的磁盘 mtime：条已显示期间磁盘再变要跟着更新（见 showExternalChangeBar）。 */
   let externalMtimeMs = 0
 
-  /**
-   * 保存进行中：这段时间里 watcher 报的变更一律是我们自己写的，必须忽略。
-   *
-   * 曾出过的 bug：`write_file` 落盘后 watcher 立刻回调，而此刻 `persistToDisk`
-   * 还停在 `await` 里、`dirty` 仍是 true，于是走进"外部修改 + 有未保存改动"分支，
-   * 保存完还把那条提示条留在屏幕上——用户看到的是"明明是我自己保存的，怎么说被别人改了"。
-   * dirty 与 mtime 的判据都晚于这次回调，只有这个窗口能挡住它。
-   */
-  let saveInFlight = false
+  // 同一会话中也可能有多个读取同时在路上，只接纳最后发起的请求。
+  let readTicket = 0
+  let recentTicket = 0
+
+  function bindPath(path: string): void {
+    if (io.detectEnv() !== 'shell' || !isAbsolutePath(path)) return
+    void io.bindDocument(path)
+    void io.watch(path)
+  }
+
+  const { persistToDisk, saveAsFlow } = createDocumentSave({
+    editor, io, reloadFromDisk,
+    renderStatus: () => chrome.renderStatus(),
+    onSaved: (previous, path) => {
+      hideExternalBar()
+      if (path !== previous) {
+        recovery.discard(previous)
+        bindPath(path)
+      }
+    },
+  })
 
   function hideExternalBar(): void {
     externalBar?.remove()
@@ -119,22 +137,25 @@ export function createFileController({ editor, chrome, recovery, io = defaultFil
   }
 
   function loadSession(path: string, raw: string, mtimeMs = Date.now(), byteLen?: number) {
+    readTicket++
+    recentTicket++
+    hideExternalBar()
+    recovery.reset()
     editor.loadSession(path, raw, mtimeMs, byteLen)
-    // 这份文件上次有没有留下未保存的草稿？有就提示，但**不自动改内容**——
-    // 打开一个文件却看到和磁盘不一样的内容，是最不该发生的意外。
-    // （大文件不会留草稿：recovery.ts 对 >512KB 的内容直接跳过。）
     recovery.inspect(path, raw)
-    // 通知外框复位（顶栏的滚动分隔影）
     window.dispatchEvent(new Event('lector:doc-changed'))
-    if (io.detectEnv() === 'shell') {
-      void io.bindDocument(path)
-      void io.watch(path)
-    }
+    bindPath(path)
   }
 
-  async function confirmOpenIfDirty(): Promise<boolean> {
-    if (!editor.getSession().dirty) return true
-    return confirmDiscard()
+  /** 所有打开入口先读成功，再针对当前版本确认是否放弃未保存改动。 */
+  async function acceptOpen(ticket: number, result: ReadResult): Promise<void> {
+    if (ticket !== readTicket) return
+    const session = editor.getSession()
+    const version = documentVersion(session)
+    if (session.dirty && !(await confirmDiscard())) return
+    if (ticket !== readTicket || !sameVersion(version, editor.getSession()) || session.saving) return
+    if (session.dirty && session.source) recovery.discard(session.source.path)
+    loadSession(result.path, result.content, result.mtime_ms, result.byte_len)
   }
 
   /**
@@ -152,6 +173,7 @@ export function createFileController({ editor, chrome, recovery, io = defaultFil
     // 双击/连点不该弹出两个对话框
     if (openInFlight) return
     openInFlight = true
+    const ticket = ++readTicket
     try {
       let picked: Awaited<ReturnType<typeof io.pickAndRead>> = null
       try {
@@ -164,180 +186,48 @@ export function createFileController({ editor, chrome, recovery, io = defaultFil
       }
       // 取消选择：原样退出。不换标题、不清正文、不出空态
       if (!picked) return
-      // 这时才轮到「未保存的修改」——新文件已经拿在手里，用户知道自己要换掉什么
-      if (!(await confirmOpenIfDirty())) return
-      loadSession(picked.path, picked.content, picked.mtime_ms)
+      await acceptOpen(ticket, picked)
     } finally {
       openInFlight = false
     }
   }
 
-    async function persistToDisk(force = false): Promise<boolean> {
-      const session = editor.getSession()
-      if (!session.source) return false
-    // 无改动且有磁盘身份：⌘S 是肌肉记忆，不该整篇重写一遍，也不该弹「已保存」。
-    // 算保存成功（true）：新建/关窗前「先保存再继续」的调用方可以照常往下走。
-    // 未命名文档（非绝对路径）不在此列——它还没有磁盘身份，得落进下面的另存为分支。
-    if (!force && !session.dirty && isAbsolutePath(session.source.path)) return true
-    // 新建文档还没有磁盘身份（路径不是绝对路径，见 newDocument）→ 先另存为。
-    // 不能在这里调 saveAsFlow()：它在预览环境会回头调 persistToDisk，直接成环。
-    // 用"路径是否绝对"作判据：打开过的文件一定是绝对路径，新建文档用显示名占位。
-    // 绝对路径的判定要含 UNC（`\\server\share`）——否则打开网络共享上的文件时，
-    // 每次保存都会被当成"未命名"反复弹另存为。
-    if (io.detectEnv() === 'shell' && !isAbsolutePath(editor.getSession().source!.path)) {
-      let target: string | null = null
-      try {
-        target = await io.pickSavePath(editor.getSession().source!.path || t('untitledName'))
-      } catch (err) {
-        console.error('[lector] save-as dialog', err)
-        return false
-      }
-      if (!target) return false
-      // 换成真实路径后，下面走的是同一条写盘路径（含冲突检测），不另开分支
-      editor.retargetSource(target)
-      void io.bindDocument(target)
-      void io.watch(target)
+  /** 新建、关文档和关窗口共用同一条离开规则。弹窗和写盘期间仍可能切换文档。 */
+  async function canLeave(body: string): Promise<boolean> {
+    const session = editor.getSession()
+    const version = documentVersion(session)
+    if (!session.dirty) return !session.saving
+    const choice = await showDialog({
+      title: t('newUnsavedTitle'),
+      body,
+      actions: [
+        { id: 'cancel', label: t('cancelAction') },
+        { id: 'discard', label: t('discardAction'), danger: true },
+        { id: 'save', label: t('saveAction'), primary: true },
+      ],
+    })
+    if (!sameVersion(version, editor.getSession())) return false
+    if (choice === 'save') {
+      const saved = await persistToDisk()
+      const now = editor.getSession()
+      return saved && now.sessionId === version.sessionId && !now.dirty
     }
-    const normalized = editor.getNormalizedText()
-    const finalText = applyEncoding(editor.getSession().source!, normalized)
-    let res: SaveResult
-    saveInFlight = true
-    // 保存期间状态行挂「保存中…」：慢盘/网络卷上 ⌘S 不能看起来没反应。
-    // 成功的「已保存 HH:MM」也由状态行接走（markSaved → savedAt），不再弹 toast。
-    editor.setSaving(true)
-    chrome.renderStatus()
-    try {
-      res = await io.save(editor.getSession().source!.path, finalText, editor.getSession().source!.mtimeMs, force)
-    } catch (err) {
-      // 壳「权限拒绝 / 磁盘满 / 文件被占用」等错误不包不能废——
-      // 错误字符串原样透传过来（shell-web ADR-1 语义：reject 原样抛），会进 toString。
-      // 这里只在原来吞掉 void() 路径上加一层人看的提示。
-      console.error('[lector] save failed', err)
-      showToast(`${t('saveFailed')}：${String(err)}`)
-      return false
-    } finally {
-      saveInFlight = false
-      editor.setSaving(false)
-      chrome.renderStatus()
-    }
-    if (res.conflict) {
-      const choice = await chooseConflict()
-      if (choice === 'reload') {
-        await reloadFromDisk()
-        return false
-      }
-      if (choice === 'overwrite') return persistToDisk(true)
-      return false
-    }
-    if (!res.ok) {
-      showToast(t('saveFailed'))
-      return false
-    }
-    // 写盘成功：把自己刚触发的「外部修改」提示条收掉（若是误报，它本就不该在）
-    hideExternalBar()
-    editor.markSaved(normalized, res.current_mtime_ms)
-    // 状态行立刻翻成「已保存 HH:MM」（markSaved 走的是 160ms 去抖的刷新）
-    chrome.renderStatus()
+    if (choice !== 'discard') return false
+    if (session.source) recovery.discard(session.source.path)
     return true
-    }
-
-    /**
-    * 新建文档：与记事本一致，**在同一窗口换一份空文档**。
-    * 红线不允许应用内 Tab，也不必开新窗口——"新建"对用户就是"我要开始写一份新的"。
-    *
-    * 有未保存改动时给三选一（保存 / 放弃 / 取消）：放弃不可撤销，不该一键吞掉。
-    * 空文档后续由 loadSession 的空文档分支接管（进编辑档 + 光标入位）。
-    */
-  async function newDocument(): Promise<void> {
-    if (editor.getSession().dirty) {
-      const choice = await showDialog({
-        title: t('newUnsavedTitle'),
-        body: t('newUnsavedBody'),
-        actions: [
-          { id: 'cancel', label: t('cancelAction') },
-          { id: 'discard', label: t('discardAction'), danger: true },
-          { id: 'save', label: t('saveAction'), primary: true },
-        ],
-      })
-      if (choice === null || choice === 'cancel') return
-      // 保存失败（用户取消另存为 / 写盘出错）就不要继续替换文档
-      if (choice === 'save' && !(await persistToDisk())) return
-    }
-    // 传显示名当占位路径：标题栏因此显示"未命名"，
-    // 而 persistToDisk 看到"路径非绝对"就知道该弹另存为。
-    loadSession(t('untitledName'), '')
   }
 
-  /**
-   * 关闭当前文档：回到首页（空态）。
-   *
-   * 为什么是「关文档」而不是「关窗口」：首页是「最近打开」的**唯一入口**——
-   * 不关掉文档就再也翻不到它。窗口留着，用户可以接着从最近列表开下一篇；
-   * 这与单文档多窗口的约定也一致（一个窗口一份文档，关掉只是腾空它）。
-   * 有未保存改动先问（保存 / 放弃 / 取消），与新建同一套语义。
-   */
+  async function newDocument(): Promise<void> {
+    if (await canLeave(t('newUnsavedBody'))) loadSession(t('untitledName'), '')
+  }
+
   async function closeFile(): Promise<void> {
-    if (!editor.getSession().source) return
-    if (editor.getSession().dirty) {
-      const choice = await showDialog({
-        title: t('newUnsavedTitle'),
-        body: t('closeUnsavedBody'),
-        actions: [
-          { id: 'cancel', label: t('cancelAction') },
-          { id: 'discard', label: t('discardAction'), danger: true },
-          { id: 'save', label: t('saveAction'), primary: true },
-        ],
-      })
-      if (choice === null || choice === 'cancel') return
-      if (choice === 'save' && !(await persistToDisk())) return
-    }
-    // 清掉文档身份与编辑器载体：之后所有按「有没有文档」分支的逻辑都回到空态，
-    // 壳侧的绑定/监听因 Session 无 source 而自然失效；下次打开同一文件由
-    // 壳的 open_path 重新聚焦本窗口（registry 里仍记着这个 label）。
+    if (!editor.getSession().source || !(await canLeave(t('closeUnsavedBody')))) return
+    readTicket++
+    recovery.reset()
     editor.resetDocument()
     hideExternalBar()
-    recovery.hideRecoveryBar()
     renderEmptyState()
-    // 必须放在 renderEmptyState 之后：它清空 blocks，状态行才会回到「没有文档」
-    // 的空表；放前面读到的还是上一篇的字数。
-    editor.markDirty()
-  }
-
-  /** 另存为：选新路径 → 强制写（系统对话框已确认覆盖）→ 会话切到新文件。 */
-  async function saveAsFlow() {
-    if (!editor.getSession().source) return
-    if (io.detectEnv() !== 'shell') {
-      await persistToDisk()
-      return
-    }
-    // 同上：未编辑写原文，避免 CM 的换行规整污染字节
-    const normalized = editor.getNormalizedText()
-    const finalText = applyEncoding(editor.getSession().source!, normalized)
-    const defaultName = baseName(editor.getSession().source!.path) || 'untitled.md'
-    let target: string | null = null
-    try {
-      target = await io.pickSavePath(defaultName)
-    } catch (err) {
-      console.error('[lector] save-as dialog', err)
-      return
-    }
-    if (!target) return
-    saveInFlight = true
-    try {
-      const res = await io.save(target, finalText, 0, true)
-      if (!res.ok) {
-        showToast(t('saveFailed'))
-        return
-      }
-      hideExternalBar()
-      loadSession(target, finalText, res.current_mtime_ms ?? Date.now())
-      showToast(t('saved'))
-    } catch (err) {
-      console.error('[lector] save-as failed', err)
-      showToast(`${t('saveFailed')}：${String(err)}`)
-    } finally {
-      saveInFlight = false
-    }
   }
 
   /** 当前文档的磁盘绝对路径；未命名占位路径返回 null（壳侧同样会拒绝）。 */
@@ -393,35 +283,44 @@ export function createFileController({ editor, chrome, recovery, io = defaultFil
   }
 
   async function reloadFromDisk(feedback = t('reloadedFromDisk')) {
-  const src = editor.getSession().source
-  if (!src) return
-  // 有未保存改动先确认：手动重载的语义是「以磁盘为准」，但静默丢改动
-  // 连外部变更监听都不如——那边脏了还会给选择。
-  if (editor.getSession().dirty) {
-  const choice = await showDialog({
-  title: t('reloadConfirmTitle'),
-  body: t('reloadConfirmBody'),
-  actions: [
-  { id: 'cancel', label: t('cancelAction') },
-  { id: 'reload', label: t('reloadAction'), danger: true },
-  ],
-  })
-  if (choice !== 'reload') return
-  }
-  try {
-  const res = await io.read(src.path)
-  loadSession(res.path, res.content, res.mtime_ms)
-  // 成功也要说一声：磁盘没变化时重载后内容一模一样，没有反馈就像没响应。
-  showToast(feedback)
-  } catch {
-  showToast(t('reloadFailed'))
-  }
+    const session = editor.getSession()
+    const src = session.source
+    if (!src) return
+    const ticket = ++readTicket
+    const version = documentVersion(session)
+    if (session.dirty) {
+      const choice = await showDialog({
+        title: t('reloadConfirmTitle'),
+        body: t('reloadConfirmBody'),
+        actions: [
+          { id: 'cancel', label: t('cancelAction') },
+          { id: 'reload', label: t('reloadAction'), danger: true },
+        ],
+      })
+      if (choice !== 'reload' || ticket !== readTicket || !sameVersion(version, editor.getSession())) return
+    }
+    try {
+      const res = await io.read(src.path)
+      const now = editor.getSession()
+      // 换文档、另存为、保存成功都会更换 source。过期读结果没有权力替换正文。
+      if (ticket !== readTicket || now.source !== src || now.saving) return
+      if (!sameVersion(version, now)) {
+        if (res.mtime_ms !== src.mtimeMs) showExternalChangeBar(res.mtime_ms)
+        return
+      }
+      if (now.dirty) recovery.discard(src.path)
+      loadSession(res.path, res.content, res.mtime_ms, res.byte_len)
+      showToast(feedback)
+    } catch {
+      if (ticket === readTicket) showToast(t('reloadFailed'))
+    }
   }
 
   function bindShellEvents() {
     if (io.detectEnv() !== 'shell') return
     // 壳把最终路径交给 web（双击 / 单实例转发）
     void io.onOpen(async (e) => {
+      const ticket = ++readTicket
       // 与「打开文件」同一条顺序：先把新文件读进来，再问要不要丢弃当前文档。
       // 反过来（先确认、后读取）在读取失败时会让用户白丢一次修改决定。
       let res: Awaited<ReturnType<typeof io.read>>
@@ -431,8 +330,7 @@ export function createFileController({ editor, chrome, recovery, io = defaultFil
         showToast(t('readFailed'))
         return
       }
-      if (!(await confirmOpenIfDirty())) return
-      loadSession(res.path, res.content, res.mtime_ms)
+      await acceptOpen(ticket, res)
     })
     // 外部变更（watch 回调）
     //
@@ -448,7 +346,7 @@ export function createFileController({ editor, chrome, recovery, io = defaultFil
       const src = editor.getSession().source
       if (!src || e.path !== src.path) return
       // 自己刚写完盘引起的 watcher 回调：dirty/mtime 都还没更新，只有这个窗口能识别
-      if (saveInFlight) return
+      if (editor.getSession().saving) return
       if (e.mtime_ms <= (src.mtimeMs ?? 0)) return
       if (!editor.getSession().dirty) {
         await reloadFromDisk(t('externalReloaded'))
@@ -464,21 +362,8 @@ export function createFileController({ editor, chrome, recovery, io = defaultFil
   function bindCloseGuard(): void {
     if (io.detectEnv() === 'shell') {
       void io.onCloseRequest(async () => {
-        if (!getSettings().closeAlwaysConfirmsChanges || !editor.getSession().dirty || !editor.getSession().source) {
-          return 'close'
-        }
-        const choice = await showDialog({
-          title: t('newUnsavedTitle'),
-          body: t('closeUnsavedBody'),
-          actions: [
-            { id: 'cancel', label: t('cancelAction') },
-            { id: 'discard', label: t('discardAction'), danger: true },
-            { id: 'save', label: t('saveAction'), primary: true },
-          ],
-        })
-        if (choice === 'save') return (await persistToDisk()) ? 'close' : 'stay'
-        if (choice === 'discard') return 'close'
-        return 'stay'
+        if (!getSettings().closeAlwaysConfirmsChanges) return 'close'
+        return (await canLeave(t('closeUnsavedBody'))) ? 'close' : 'stay'
       })
     } else {
       window.addEventListener('beforeunload', (e) => {
@@ -496,7 +381,6 @@ export function createFileController({ editor, chrome, recovery, io = defaultFil
   const loadStateDeps = {
     contentEl: chrome.elements.contentEl,
     fileNameEl: chrome.elements.fileNameEl,
-    blocksEl: { clear: () => editor.clearBlockElements() },
     onOpen: () => void openFromShellOrDialog(),
     onNew: () => void newDocument(),
     recentFiles: [] as string[],
@@ -513,10 +397,12 @@ export function createFileController({ editor, chrome, recovery, io = defaultFil
    * 清完给一句 toast 说明结果就够了。
    */
   async function clearRecentList(): Promise<void> {
+    const ticket = ++recentTicket
     await io.recentClear()
+    if (ticket !== recentTicket) return
     loadStateDeps.recentFiles = []
     // 空态还在屏幕上就把列表就地拿掉，不重新拉取——刚清完又异步塞回来会显得「没清掉」。
-    if (editor.getSession().blocks.length === 0) renderEmptyStateView(loadStateDeps)
+    if (!editor.getSession().source) renderEmptyStateView(loadStateDeps)
     showToast(t('recentCleared'))
   }
 
@@ -526,12 +412,9 @@ export function createFileController({ editor, chrome, recovery, io = defaultFil
    * 不另开一条平行的打开路径——两条路径早晚会在脏检查、监听、标题上走出差异。
    */
   async function openRecent(path: string): Promise<void> {
-    if (!(await confirmOpenIfDirty())) return
+    const ticket = ++readTicket
     try {
-      const res = await io.read(path)
-      void io.bindDocument(res.path)
-      void io.watch(res.path)
-      loadSession(res.path, res.content, res.mtime_ms)
+      await acceptOpen(ticket, await io.read(path))
     } catch (err) {
       // 文件被移动/删除是「最近打开」最常见的失败——必须说出来，不能静默什么都不发生
       console.error('[lector] open recent', err)
@@ -541,22 +424,34 @@ export function createFileController({ editor, chrome, recovery, io = defaultFil
   }
 
   function renderEmptyState(): void {
-    editor.clearBlocks()
+    if (editor.getSession().source) return
     chrome.setDocPresent(false)
     renderEmptyStateView(loadStateDeps)
     // 最近打开是异步来的（壳里读文件、预览里恒空），先渲染空态再补列表：
     // 首屏不该为一个次要区块等一次 IPC。
+    const ticket = ++recentTicket
     void io.recentList().then((paths) => {
       // 期间可能已经打开了别的文件——那就别再往已经消失的空态里塞列表
-      if (editor.getSession().blocks.length > 0) return
+      if (ticket !== recentTicket || editor.getSession().source) return
       loadStateDeps.recentFiles = paths.slice(0, 3)
       renderEmptyStateView(loadStateDeps)
     })
   }
-  function renderLoadingState(): void {
-    editor.clearBlocks()
+  /** 冷启动的读盘也使用打开请求的序号，不能覆盖期间新建或打开的文件。 */
+  async function openPending(): Promise<void> {
+    if (editor.getSession().source) return
+    const ticket = ++readTicket
+    recentTicket++
     chrome.setDocPresent(false)
     renderLoadingStateView(loadStateDeps)
+    try {
+      const path = await io.takePendingOpen()
+      if (path && ticket === readTicket) await acceptOpen(ticket, await io.read(path))
+    } catch (err) {
+      console.error('[lector] pending open', err)
+    }
+    // 包括期间打开对话框又取消的情况，不能让窗口停在加载态。
+    if (!editor.getSession().source) renderEmptyState()
   }
 
   return {
@@ -572,7 +467,7 @@ export function createFileController({ editor, chrome, recovery, io = defaultFil
     revealCurrent,
     reloadFromDisk,
     renderEmptyState,
-    renderLoadingState,
+    openPending,
     bindShellEvents,
     bindCloseGuard,
   }

@@ -1,24 +1,10 @@
-import { detectEnv, takePendingOpen, read } from '@lector/shell-web'
+import { detectEnv } from '@lector/shell-web'
 import { boundarySample, mediaSample, frontmatterSample, mermaidSample, sample } from './previewSamples.ts'
 import type { FileController } from './fileController.ts'
 
-export async function openStartupDocument(files: Pick<FileController, 'loadSession' | 'renderEmptyState' | 'renderLoadingState'>): Promise<void> {
+export async function openStartupDocument(files: Pick<FileController, 'loadSession' | 'renderEmptyState' | 'openPending'>): Promise<void> {
   if (detectEnv() === 'shell') {
-    // 冷启动时不默认走空态——壳可能有 argv 要打开文件。先进加载态，
-    // 有 pending 才走 loadSession，没有 pending 才回空态。
-    files.renderLoadingState()
-    try {
-      const pending = await takePendingOpen()
-      if (pending) {
-        const res = await read(pending)
-        files.loadSession(res.path, res.content, res.mtime_ms)
-      } else {
-        files.renderEmptyState()
-      }
-    } catch (err) {
-      console.error('[lector] pending open', err)
-      files.renderEmptyState()
-    }
+    await files.openPending()
   } else {
     // 浏览器预览（vite dev）：默认载入内置样例，方便脱离壳调版式。
     // ?doc=empty 可切回空态，检查首屏。

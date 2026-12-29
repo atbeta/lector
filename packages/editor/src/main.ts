@@ -7,7 +7,6 @@ import { createOutline } from './outline.ts'
 import { createReadingPositionController } from './readingPositionController.ts'
 import { createDocumentEditor, type DocumentEditor } from './documentEditor.ts'
 import { createEditorChrome, type EditorChrome } from './editorChrome.ts'
-import { createRecoveryController } from './recoveryController.ts'
 import { createFileController, type FileController } from './fileController.ts'
 import { createImageController } from './imageController.ts'
 import { createDocumentMenus } from './documentMenus.ts'
@@ -40,7 +39,7 @@ installGlobalErrorReporting()
 
 // ── 装配顺序约束（不要改） ──────────────────────────────────────────────
 // 下面这些控制器是互相引用的：chrome 的 getSession 指向 editor，outline 指向 editor，
-// recovery 指向 files，而 editor / files 又反过来要 chrome / recovery。所以声明顺序上
+// editor 又反过来要 chrome 和 outline。所以声明顺序上
 // 必然存在"回调里引用了还没初始化的 const"。
 //
 // 这能成立的前提只有一条：**这些工厂在构造期不得调用传入的回调**，只允许挂起来、
@@ -82,14 +81,6 @@ const positions = createReadingPositionController({
   onRestore: () => outline.updateActiveHeading(),
 })
 
-const recovery = createRecoveryController({
-  getSession: () => editor.getSession(),
-  isLarge: () => editor.isLarge(),
-  loadSession: (path, raw, mtimeMs) => files.loadSession(path, raw, mtimeMs),
-  markStructuralDirty: () => editor.markStructuralDirty(),
-  getDraftText: () => editor.draftText(),
-})
-
 const editor: DocumentEditor = createDocumentEditor({
   contentEl,
   getViewMode: () => chrome.getViewMode(),
@@ -99,7 +90,6 @@ const editor: DocumentEditor = createDocumentEditor({
   setDocPresent: (p) => chrome.setDocPresent(p),
   beforeDirty: () => outline.refresh(),
   onDirty: () => {
-    recovery.syncDirty()
     // 保存按钮跟着脏状态亮/灭（见 refreshSaveButton）
     chrome.refreshSaveButton()
     chrome.scheduleRenderStatus()
@@ -115,7 +105,7 @@ const editor: DocumentEditor = createDocumentEditor({
   onStatus: () => chrome.renderStatus(),
 })
 
-const files: FileController = createFileController({ editor, chrome, recovery })
+const files: FileController = createFileController({ editor, chrome })
 const images = createImageController({ editor })
 const menus = createDocumentMenus({
   editor,

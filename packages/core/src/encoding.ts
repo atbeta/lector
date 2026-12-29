@@ -74,6 +74,7 @@ export function restoreLineEndings(edited: string, original: string): string {
   const sMax = Math.min(E, O) - p
   while (s < sMax && editedLines[E - 1 - s] === originalLines[O - 1 - s]) s += 1
   let out = ''
+  let previousBareCr = false
   for (let i = 0; i < E - 1; i++) {
     out += editedLines[i]
     let ending: string | null = null
@@ -88,7 +89,11 @@ export function restoreLineEndings(edited: string, original: string): string {
       ending = ends[i] ?? null
     }
     // 对不上原文边界的都是新边界（多出来的行、原文末行之后的位置）：用 LF。
-    out += ending ?? '\n'
+    const next = ending ?? '\n'
+    // 两个独立的换行不能拼成一个 CRLF。裸 CR 之后的空行用 CRLF 表示。
+    if (previousBareCr && editedLines[i] === '' && next === '\n') out += '\r'
+    out += next
+    previousBareCr = next === '\r'
   }
   // 末行不给行尾：尾部换行属于前一行的行尾，由上一行承载。
   out += editedLines[E - 1]

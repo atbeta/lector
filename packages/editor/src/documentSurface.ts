@@ -14,6 +14,7 @@
 
 import type { EditorView } from '@codemirror/view'
 import { undo as cmUndo, redo as cmRedo, undoDepth, redoDepth } from '@codemirror/commands'
+import type { DocumentVersion, SaveSnapshot } from './documentSession.ts'
 import type { FindHost } from './findBar.ts'
 import type { FindMatch } from './findMatch.ts'
 
@@ -26,8 +27,9 @@ export interface DocumentSurface {
   /** 存盘与恢复草稿要写的正文。没改过必须是磁盘原文（字节级一致）。不得有副作用。 */
   saveText(): string
   isDirty(): boolean
+  captureSave(version: DocumentVersion): SaveSnapshot
   /** 存盘成功后换基线。 */
-  markSaved(normalized: string): void
+  markSaved(snapshot: SaveSnapshot): void
   /** 整篇 CM 的视图；块档为 null。 */
   wholeView(): EditorView | null
   /** 正文滚动容器。 */
@@ -52,7 +54,7 @@ export interface WholeDocumentSurfaceDeps {
   text(): string
   saveText(): string
   isDirty(): boolean
-  markSaved(normalized: string): void
+  markSaved(snapshot: SaveSnapshot): void
   /** 查找高亮的落地，两个承载各有一份实现。 */
   revealFind(hits: FindMatch[], current: number): void
   clearFind(): void
@@ -71,7 +73,8 @@ export function createWholeDocumentSurface(deps: WholeDocumentSurfaceDeps): Docu
     text: () => deps.text(),
     saveText: () => deps.saveText(),
     isDirty: () => deps.isDirty(),
-    markSaved: (normalized) => deps.markSaved(normalized),
+    captureSave: (version) => ({ ...version, text: deps.saveText() }),
+    markSaved: (snapshot) => deps.markSaved(snapshot),
     wholeView: () => deps.view(),
     scroller: () => deps.view()?.scrollDOM ?? null,
     insertAtCaret: (md) => {

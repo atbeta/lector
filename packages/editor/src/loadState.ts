@@ -1,10 +1,4 @@
-// 空态 / 加载态渲染。从 main.ts 抽出,展示按 controller 拆分的模式:
-//
-// - 这两个函数「无依赖」:不读写 session.blocks 之外的状态,操作局限在
-//   contentEl / fileNameEl / blocksEl / document.documentElement / document.title。
-// - 不需要新文件 import 大量跨模块状态——所以拆出来能瘦下来的行不多,
-//   但作为拆分样板(显式 deps / 显式 side-effects / 不污染 main.ts 顶部)值得。
-// - 留 main.ts 单独持有: 状态、UI、行为(渲染、focus、defocus 等)的胶水。
+// 空态与加载态只负责自己的 DOM。正文及其缓存统一由编辑器在换会话时清理。
 
 import { iconSvg } from './icons.ts'
 import { t } from './i18n.ts'
@@ -14,7 +8,6 @@ import { setWindowDocName } from './windowTitle.ts'
 interface LoadStateDeps {
   contentEl: HTMLElement
   fileNameEl: HTMLElement
-  blocksEl: { clear: () => void }
   onOpen: () => void | Promise<void>
   /** 「新建」入口。不给就不渲染这个按钮（空态仍然是完整的）。 */
   onNew?: () => void | Promise<void>
@@ -147,7 +140,6 @@ export function renderEmptyState(deps: LoadStateDeps): void {
   if (recent) wrap.appendChild(recent)
   deps.contentEl.appendChild(wrap)
   resetTitle(deps.fileNameEl)
-  deps.blocksEl.clear()
   // 空态撤掉「纸页」：#content 的纸面底色与两侧描边在正文阅读时是页面感，
   // 在空态里则是两条死灰带——整窗都是画布，内容才像「印在书上」而不是「贴在框里」。
   document.documentElement.classList.add('is-empty')
@@ -169,7 +161,6 @@ export function renderLoadingState(deps: LoadStateDeps): void {
   wrap.appendChild(label)
   deps.contentEl.appendChild(wrap)
   resetTitle(deps.fileNameEl)
-  deps.blocksEl.clear()
   document.documentElement.classList.remove('is-empty')
   document.documentElement.classList.add('is-loading')
 }

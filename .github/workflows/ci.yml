@@ -28,6 +28,13 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun test
       - run: bun run typecheck
+      # 单测无法覆盖 CM、IndexedDB 和文件控制器的装配顺序。
+      - name: Document session regression tests
+        run: |
+          if ! command -v google-chrome >/dev/null; then
+            bun x playwright install --with-deps chromium
+          fi
+          bun run verify:ui -- --strict --session-only
 
       # NSIS 安装器文件关联 patch 必须盯着 tauri.conf.json 的同一个 name。
       # 在 Linux runner 上跑,只要能读两个文件,验证逻辑跟 OS 无关。

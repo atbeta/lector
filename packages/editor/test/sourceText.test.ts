@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { EditorState, Text } from '@codemirror/state'
 import { restoreLineEndings } from '@lector/core'
-import { toCmText } from '../src/sourceText.ts'
+import { toCmText, WholeDocumentText } from '../src/sourceText.ts'
 
 /** CM 自己装载这篇文章时的正文形态。 */
 const cmDoc = (raw: string): Text => EditorState.create({ doc: raw }).doc
@@ -67,5 +67,58 @@ describe('源码档写回时的行尾还原', () => {
 
   test('混合换行按行号逐行还原', () => {
     expect(restoreLineEndings('a\nB\nc\n', 'a\r\nb\nc\r\n')).toBe('a\r\nB\nc\r\n')
+  })
+})
+
+describe('整篇 CM 的混合行尾映射', () => {
+  test('在裸 CR 后按回车或清空下一行，两个换行不能合成一个 CRLF', () => {
+    const raw = 'a\rb\nc'
+    for (const edit of [
+      { from: 2, to: 2, insert: '\n' },
+      { from: 2, to: 3, insert: '' },
+      { from: 0, to: 5, insert: 'A\n\nC' },
+    ]) {
+      const body = new WholeDocumentText()
+      body.reset(raw)
+      const tr = EditorState.create({ doc: raw }).update({ changes: edit })
+      body.update(tr.changes.desc)
+      const saved = body.serialize(tr.newDoc)
+      expect(toCmText(saved).eq(tr.newDoc)).toBe(true)
+    }
+  })
+
+  test('分散插删行之间未改的段落、裸 CR 和多字节文字原样保留', () => {
+    const raw = '一\r\n二\n三\r💡\r\n四\n五'
+    const body = new WholeDocumentText()
+    body.reset(raw)
+    let state = EditorState.create({ doc: raw })
+    for (const edit of [
+      { from: 0, insert: '新\n' },
+      { from: 4, to: 5, insert: '贰' },
+      { from: 11, to: 13, insert: '' },
+    ]) {
+      const tr = state.update({ changes: edit })
+      body.update(tr.changes.desc)
+      state = tr.state
+    }
+    expect(body.serialize(state.doc)).toBe('新\n一\r\n贰\n三\r💡\r\n五')
+  })
+
+  test('一次事务修改多处、保存后再编辑和切换到纯 LF', () => {
+    const raw = 'a\r\nb\nc\rd'
+    const body = new WholeDocumentText()
+    body.reset(raw)
+    const tr = EditorState.create({ doc: raw }).update({
+      changes: [{ from: 0, to: 1, insert: 'A' }, { from: 6, insert: 'x\n' }],
+    })
+    body.update(tr.changes.desc)
+    const saved = body.serialize(tr.newDoc)
+    expect(saved).toBe('A\r\nb\nc\rx\nd')
+    body.reset(saved)
+    const next = tr.state.update({ changes: { from: 0, to: 4, insert: 'a\nB\n' } })
+    body.update(next.changes.desc)
+    expect(body.serialize(next.newDoc)).toBe('a\r\nB\nc\rx\nd')
+    body.reset('one\ntwo')
+    expect(body.serialize(cmDoc('one\nTWO'))).toBe('one\nTWO')
   })
 })

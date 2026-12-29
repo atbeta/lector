@@ -1,10 +1,11 @@
-// 渲染层验证的统一入口：起 vite → 依次跑三个脚本 → 汇总。
+// 渲染层验证的统一入口：起 vite → 依次跑验证脚本 → 汇总。
 //
 // 为什么要一个入口：AGENTS 里写的是「先启动 Vite（端口 5199），再运行
 // node tools/refactor-verify.mjs」，三步手工动作的结果就是没人跑。一条命令才有人跑。
 //
 //   node tools/verify-ui.mjs              # 自动起 vite、自动找浏览器
 //   node tools/verify-ui.mjs --strict     # 没浏览器 / 跳过 → 失败
+//   node tools/verify-ui.mjs --session-only # 只跑文档生命周期回归
 //   node tools/verify-ui.mjs --no-serve   # 复用已在跑的 server（不起）
 //   LECTOR_VERIFY_PORT=5199 node tools/verify-ui.mjs
 //
@@ -29,6 +30,7 @@ const SCRIPTS = [
   ['statusbar-verify', 'tools/statusbar-verify.mjs'],
   ['soft-break-verify', 'tools/soft-break-verify.mjs'],
   ['refactor-verify', 'tools/refactor-verify.mjs'],
+  ['session-verify', 'tools/session-verify.mjs'],
   ['block-indicator-verify', 'tools/block-indicator-verify.mjs'],
   ['source-dirty-verify', 'tools/source-dirty-verify.mjs'],
   ['source-parse-verify', 'tools/source-parse-verify.mjs'],
@@ -151,6 +153,7 @@ try {
 
   console.log(`[verify-ui] 浏览器：${exe}（${why}）`)
   for (const [name, file] of SCRIPTS) {
+    if (args.includes('--session-only') && name !== 'session-verify') continue
     console.log(`\n──────── ${name} ────────`)
     results.push(await runScript(name, file))
   }

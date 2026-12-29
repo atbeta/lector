@@ -1,3 +1,4 @@
+import { WholeDocumentText } from './sourceText.ts'
 import { mountEditor, type CmHandle } from './cm.ts'
 import type { FindMatch } from './findMatch.ts'
 import { getSettings } from './settings.ts'
@@ -121,6 +122,7 @@ export function createLargeDocument({ contentEl, getSourceText, onDirty, onScrol
   // 大文件状态的声明必须早于模块顶层的 applyModeUI()/renderStatus()——
   // 否则首次初始化时会撞上 `let` 的暂时性死区（ReferenceError），
   // 整个初始化 IIFE 中断，窗口控件与空态都挂不上（真机上就是"右上角按钮消失 + 白屏"）。
+  const body = new WholeDocumentText()
   let largeMode = false
   let largeCm: CmHandle | null = null
   // 脏判据只有一个：largeDirty。刻意不保存"载入时的全文快照"——旧实现里那个
@@ -201,6 +203,7 @@ export function createLargeDocument({ contentEl, getSourceText, onDirty, onScrol
     const host = document.createElement('div')
     host.className = 'large-doc-host'
     contentEl.appendChild(host)
+    body.reset(getSourceText())
     largeCm = mountEditor(
       host,
       getSourceText(),
@@ -213,7 +216,8 @@ export function createLargeDocument({ contentEl, getSourceText, onDirty, onScrol
         pasteHtmlAsMarkdown: true,
         largeDocument: true,
         wholeDocument: true,
-        onDocChanged: () => {
+        onDocChanged: (changes) => {
+          body.update(changes)
           largeDirty = true
           onDirty()
         },
@@ -264,15 +268,21 @@ export function createLargeDocument({ contentEl, getSourceText, onDirty, onScrol
     cancelWordScan = null
     largeCm?.destroy()
     largeCm = null
+    body.reset('')
   }
 
   function deactivate(): void {
     largeMode = false
   }
 
-  /** 保存成功：脏标记归零。载入 / 保存的全文基线由 documentEditor 维护。 */
-  function markSaved(): void {
-    largeDirty = false
+  function saveText(): string {
+    return largeDirty && largeCm ? body.serialize(largeCm.view.state.doc) : getSourceText()
+  }
+
+  function markSaved(sameRevision: boolean): void {
+    // 只有写盘期间继续编辑时才需再比较一次；绝不逐键拼全文。
+    largeDirty = !sameRevision && saveText() !== getSourceText()
+    if (!largeDirty) body.reset(getSourceText())
   }
 
   return {
@@ -286,6 +296,7 @@ export function createLargeDocument({ contentEl, getSourceText, onDirty, onScrol
     showLargeFileBar,
     clearLargeFileBar,
     largeText,
+    saveText,
     isActive: () => largeMode,
     isDirty: () => largeDirty,
     getView: () => largeCm?.view ?? null,

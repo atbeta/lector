@@ -1,3 +1,4 @@
+import { mountControllers } from './controller-fixture.mjs'
 import assert from 'node:assert/strict'
 import { launchBrowser, exitSkipped } from './browser.mjs'
 
@@ -415,69 +416,7 @@ const mountPreferenceOutline = async () => {
   const { page, errors } = await newPage(URL_ARG + '?doc=empty')
   try {
     await page.waitForSelector('#content', { timeout: 15000 })
-    await page.evaluate(async () => {
-      const { createDocumentEditor } = await import('/src/documentEditor.ts')
-      const { createFileController } = await import('/src/fileController.ts')
-      const { createRecoveryController } = await import('/src/recoveryController.ts')
-      const contentEl = document.createElement('div')
-      const fileNameEl = document.createElement('div')
-      document.body.append(contentEl, fileNameEl)
-      let viewMode = 'read'
-      const saveCalls = []
-      const saveQueue = []
-      const io = {
-        detectEnv: () => 'browser',
-        pickAndRead: async () => null,
-        pickSavePath: async () => null,
-        read: async () => {
-          throw new Error('no io')
-        },
-        save: async (path, text, mtimeMs, force) => {
-          saveCalls.push({ path, text, mtimeMs, force })
-          return saveQueue.length ? saveQueue.shift() : { ok: true, current_mtime_ms: 9 }
-        },
-        watch: async () => {},
-        bindDocument: async () => {},
-        recentList: async () => [],
-        recentClear: async () => {},
-        onOpen: async () => () => {},
-        onFileChanged: async () => () => {},
-        onCloseRequest: async () => () => {},
-        openWithDefault: async () => {},
-        revealInFolder: async () => {},
-      }
-      const editor = createDocumentEditor({
-        contentEl,
-        getViewMode: () => viewMode,
-        setViewMode: (m) => {
-          viewMode = m
-        },
-        forceSourceMode: () => {
-          viewMode = 'source'
-        },
-        setDocumentTitle: () => {},
-        setDocPresent: () => {},
-        beforeDirty: () => {},
-        onDirty: () => {},
-        resetOutline: () => {},
-        renderOutline: () => {},
-        restoreReadingPosition: () => {},
-        scheduleRecordPosition: () => {},
-      })
-      const recovery = createRecoveryController({
-        getSession: () => editor.getSession(),
-        isLarge: () => editor.isLarge(),
-        loadSession: (p, r, m) => files.loadSession(p, r, m),
-        markStructuralDirty: () => editor.markStructuralDirty(),
-      })
-      const files = createFileController({
-        editor,
-        chrome: { elements: { contentEl, fileNameEl }, setDocPresent: () => {}, renderStatus: () => {} },
-        recovery,
-        io,
-      })
-      window.__it = { editor, files, saveCalls, saveQueue, io, getViewMode: () => viewMode }
-    })
+    await page.evaluate(mountControllers)
 
     const r1 = await page.evaluate(async () => {
       const it = window.__it

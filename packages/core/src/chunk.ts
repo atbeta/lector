@@ -559,6 +559,8 @@ export interface ChunkStepResult {
 }
 
 export interface ChunkedParser {
+  /** 所有分片偏移的参照。编辑期间磁盘基线可能已经换成另一份文本。 */
+  readonly text: string
   /**
    * 推进解析。budgetMs > 0 时解析到预算用完；budgetMs <= 0 时恰好推进一片
    * （吞尾合并算一片）。
@@ -594,6 +596,7 @@ export function createChunkedParser(text: string, opts?: ChunkOptions): ChunkedP
   let secondIndex = 0
 
   return {
+    text,
     definitions: defs,
     get done() {
       return pass === 'done'

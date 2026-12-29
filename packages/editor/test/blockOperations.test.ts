@@ -4,21 +4,14 @@ import { EditorState } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import { sessionIsDirty } from '../src/sessionDirty.ts'
 import { createBlockOperations } from '../src/blockOperations.ts'
-import type { DocumentSession } from '../src/documentSession.ts'
+import { createDocumentSession, type DocumentSession } from '../src/documentSession.ts'
 import type { CaretIntent } from '../src/caretNavigation.ts'
 
 function makeSession(text: string): DocumentSession {
   const source = createSourceDocument('/t/doc.md', text, 0)
-  const session: DocumentSession = {
-    source,
-    blocks: parseBlocks(source.text),
-    focusedId: null,
-    dirty: false,
-    structuralDirty: false,
-    saving: false,
-    savedAt: null,
-    originals: new Map(),
-  }
+  const session = createDocumentSession()
+  session.source = source
+  session.blocks = parseBlocks(source.text)
   session.originals = new Map(session.blocks.map((b) => [b.id, b.raw] as const))
   return session
 }

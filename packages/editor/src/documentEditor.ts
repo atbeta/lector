@@ -39,7 +39,10 @@ import { scrollAnchorDelta, shouldAdjustScrollAnchor } from './scrollAnchor.ts'
 import { tableScrollsInColumn } from './wideTable.ts'
 import { sessionIsDirty } from './sessionDirty.ts'
 import { t } from './i18n.ts'
-import { createDocumentSession, type DocumentSession } from './documentSession.ts'
+import {
+  acceptSave, createDocumentSession, documentVersion, rebaseBlocks, resetSession, sameVersion,
+  type DocumentSession, type SaveSnapshot,
+} from './documentSession.ts'
 import { type CaretIntent, placeCaret, caretX, atVisualVerticalEdge, atHorizontalEdge } from './caretNavigation.ts'
 import { createBlockOperations, type BlockOperations } from './blockOperations.ts'
 import { createLargeDocument } from './largeDocument.ts'
@@ -78,18 +81,17 @@ export interface DocumentEditor {
   focusBlock(id: string, intent?: CaretIntent): void
   defocus(): void
   finalizeFocused(): void
-  markDirty(opts?: { fromTyping?: boolean; kind?: string }): void
-  markStructuralDirty(): void
+  /** 只有正文变更或成功写盘时才通知，刷新 UI、切档和打开文档均不触发。 */
+  onContentChange(listener: () => void): () => void
+  restoreDraft(raw: string): boolean
   allRawText(): string
   getNormalizedText(): string
   /** 恢复草稿要记的正文。与「保存会写什么」同源。 */
   draftText(): string
-  retargetSource(path: string): void
-  markSaved(normalized: string, mtimeMs: number | undefined): void
+  captureSave(): SaveSnapshot
+  markSaved(snapshot: SaveSnapshot, path: string, mtimeMs: number | undefined): boolean
   setSaving(on: boolean): void
   resetDocument(): void
-  clearBlocks(): void
-  clearBlockElements(): void
   acceptDiskMtime(mtimeMs: number): void
   insertImageMarkdownAtCaret(md: string): void
   replaceInDocument(find: string, replacement: string): boolean
@@ -120,6 +122,11 @@ export function createDocumentEditor({
   onStatus,
 }: DocumentEditorDeps): DocumentEditor {
   const session = createDocumentSession()
+  const contentListeners = new Set<() => void>()
+  function onContentChange(listener: () => void): () => void {
+    contentListeners.add(listener)
+    return () => contentListeners.delete(listener)
+  }
   const blocksEl = new Map<string, HTMLElement>()
   /**
    * 上一轮每个块真正画进 DOM 的形态。勾选 / 聚焦 / 切档都会走 render()，
@@ -312,13 +319,12 @@ export function createDocumentEditor({
     text: () => session.blocks.map((b) => b.raw).join(''),
     saveText: () => serialize(session.blocks),
     isDirty: () => sessionIsDirty(session.blocks, session.structuralDirty),
-    markSaved: () => {
-      session.blocks.forEach((b) => {
-        session.originals.set(b.id, b.raw)
-        b.dirty = false
-      })
-      session.structuralDirty = false
-    },
+    captureSave: (version) => ({
+      ...version,
+      text: serialize(session.blocks),
+      originals: new Map(session.blocks.map(b => [b.id, b.raw])),
+    }),
+    markSaved: (snapshot) => rebaseBlocks(session, snapshot),
     wholeView: () => null,
     scroller: () => contentEl,
     insertAtCaret: (md) => {
@@ -395,24 +401,16 @@ export function createDocumentEditor({
     text: () => sourceEditor.text(),
     saveText: () => sourceEditor.saveText(),
     isDirty: () => sourceEditor.isDirty(),
-    markSaved: (normalized) => {
-      // 编辑器留着。块表要等离开源码档再按全文重解析，这里只换编辑器自己的基线
-      // （磁盘基线 session.source.text 已在 markSaved 公共部分挪过）。
-      sourceEditor.markSaved(normalized)
-      session.blocks.forEach((b) => {
-        // originals 也要跟着磁盘基线走：只清 dirty 不换基线的话，之后把块
-        // 改回「保存前」的内容会被判成与磁盘一致——磁盘上其实是刚写的这版。
-        session.originals.set(b.id, b.raw)
-        b.dirty = false
-      })
-      session.structuralDirty = false
+    markSaved: (snapshot) => {
+      sourceEditor.markSaved(snapshot.text)
+      // 未离开源码档前块表仍停在挂载时。回到挂载内容也可能与新磁盘基线不同。
+      rebaseBlocks(session, snapshot)
     },
     revealFind: (hits, current) => sourceEditor.revealFind(hits, current),
     clearFind: () => sourceEditor.clearFind(),
     restoreWhole: (raw) => {
       // 还在源码档：就地换内容，别卸载重挂（那会连撤销栈一起换掉）。
       sourceEditor.replaceAll(raw)
-      markDirty()
       return true
     },
   })
@@ -422,15 +420,9 @@ export function createDocumentEditor({
     kind: 'large',
     view: () => large.getView(),
     text: () => large.largeText(),
-    // 未编辑时直接写回原文——CM 会把 CRLF / 混合换行规整成 LF，从 CM 取全文
-    // 会在"打开后原样保存"这一路径上改写换行字节（撞产品红线）。编辑过才用 CM 的文本。
-    saveText: () => (large.isDirty() ? large.largeText() : (session.source?.text ?? '')),
+    saveText: () => large.saveText(),
     isDirty: () => large.isDirty(),
-    markSaved: (normalized) => {
-      // 保存成功：把 CM 的当前全文记为新的基线（含换行归一，因为 applyEncoding 另存了磁盘形态）——
-      // session.source.text 那条磁盘基线已在 markSaved 公共部分挪过，未编辑保存写回原文靠它。
-      large.markSaved()
-    },
+    markSaved: (snapshot) => large.markSaved(sameVersion(session, snapshot)),
     revealFind: (hits, current) => large.revealFind(hits, current),
     clearFind: () => large.clearFind(),
     // 大文件档不支持切档撤销：正文太大，不存整篇快照。
@@ -552,6 +544,14 @@ export function createDocumentEditor({
   }
 
   function markDirty(opts?: { fromTyping?: boolean; kind?: string }) {
+    session.revision++
+    refreshDirty('edit', opts)
+  }
+
+  function refreshDirty(
+    reason: 'edit' | 'save' | 'refresh' = 'refresh',
+    opts?: { fromTyping?: boolean; kind?: string },
+  ) {
     // 编辑可能增删标题、改级别或改文字（分裂/合并会换 id），
     // 大纲不重建就会指着一批不存在的块——表现为高亮消失、点击无反应。
     // 段落打字只改 raw，签名不会变，不必每键扫 50 个标题。
@@ -564,12 +564,8 @@ export function createDocumentEditor({
     }
     // 显隐交给样式（html.dirty .dirty-dot），这里只翻一个类，避免两处真相
     document.documentElement.classList.toggle('dirty', session.dirty)
+    if (reason !== 'refresh') for (const listener of contentListeners) listener()
     onDirty()
-  }
-
-  function markStructuralDirty(): void {
-    session.structuralDirty = true
-    markDirty()
   }
 
   function makePending(text: string, start: number): BlockView {
@@ -596,8 +592,13 @@ export function createDocumentEditor({
     parsedRaw.delete(block.id)
   }
 
+  // 保存过的块可能已经干净，却仍与解析器手中的旧片段不同。
+  function canReplaceParsedBlock(block: BlockView, text: string): boolean {
+    return !block.dirty && block.id !== session.focusedId && block.raw === text.slice(block.start, block.end)
+  }
+
   /** 把一步解析结果写进块表。返回需要画出来的新块。 */
-  function applyParseStep(blocks: BlockView[], step: ChunkStepResult): BlockView[] {
+  function applyParseStep(blocks: BlockView[], step: ChunkStepResult, text: string): BlockView[] {
     const pendingAt = () => blocks.findIndex((b) => b.kind === 'pending')
     const paint: BlockView[] = []
     if (step.retract > 0) {
@@ -614,14 +615,13 @@ export function createDocumentEditor({
         (b) => b.kind !== 'pending' && b.start >= rep.start && b.end <= rep.end,
       )
       if (range.length === 0) continue
-      if (range.some((b) => b.dirty || b.id === session.focusedId)) continue
+      if (range.some((b) => !canReplaceParsedBlock(b, text))) continue
       const i = blocks.indexOf(range[0]!)
       blocks.splice(i, range.length, ...rep.blocks)
       for (const block of range) dropBlockEl(block)
       paint.push(...rep.blocks)
     }
     const pending = blocks.find((b) => b.kind === 'pending')
-    const text = session.source?.text
     if (pending && text) {
       const covered = coveredEndBeforePending(blocks)
       // 只向前推进。插在占位块后面的 end:0 块不能把覆盖区间拉回文首。
@@ -689,14 +689,12 @@ export function createDocumentEditor({
    * 已经改过、但此刻没聚焦的跨度用各块当前 raw 拼回去，不用磁盘原文覆盖。
    * paint 为 false 时只改块表：结构编辑自己会接着 render，这里再画一次会和它叠在一起。
    */
-  function commitParsedBlocks(paint: boolean): void {
+  function commitParsedBlocks(paint: boolean, text: string): void {
     activeParser = null
-    const text = session.source?.text
-    if (!text) return
     const pending = session.blocks.find((b) => b.kind === 'pending')
     const body = session.blocks.filter((b) => b.kind !== 'pending')
     const finalized = finalizeChunkedBlocks(body, text, {
-      preserveBlock: (block) => block.id === session.focusedId,
+      preserveBlock: (block) => !canReplaceParsedBlock(block, text),
     })
     const changed = finalized.length !== body.length || finalized.some((b, i) => b !== body[i])
     session.blocks = finalized
@@ -707,7 +705,7 @@ export function createDocumentEditor({
     if (pending) dropBlockEl(pending)
     if (paint && changed) void render()
     else if (paint) renderOutline()
-    markDirty()
+    refreshDirty()
     refreshFindBar()
   }
 
@@ -719,10 +717,10 @@ export function createDocumentEditor({
     activeParser = null
     while (!parser.done) {
       if (generation !== parseGeneration) return
-      const fresh = applyParseStep(session.blocks, parser.step(0))
+      const fresh = applyParseStep(session.blocks, parser.step(0), parser.text)
       for (const b of fresh) if (!session.originals.has(b.id)) session.originals.set(b.id, b.raw)
     }
-    commitParsedBlocks(false)
+    commitParsedBlocks(false, parser.text)
   }
 
   function pumpParser(parser: ChunkedParser, generation: number): void {
@@ -737,7 +735,7 @@ export function createDocumentEditor({
       const started = performance.now()
       const paint: BlockView[] = []
       while (!parser.done && performance.now() - started < PARSE_SLICE_MS) {
-        const fresh = applyParseStep(session.blocks, parser.step(0))
+        const fresh = applyParseStep(session.blocks, parser.step(0), parser.text)
         for (const b of fresh) if (!session.originals.has(b.id)) session.originals.set(b.id, b.raw)
         paint.push(...fresh)
       }
@@ -769,7 +767,7 @@ export function createDocumentEditor({
         outlineNotifiedAt = now
         renderOutline()
       }
-      if (parser.done) commitParsedBlocks(true)
+      if (parser.done) commitParsedBlocks(true, parser.text)
       else window.setTimeout(run, shells.yieldDelay())
     }
     window.setTimeout(run, 0)
@@ -785,12 +783,12 @@ export function createDocumentEditor({
       return { blocks: parseBlocks(text), parser: null, covered: text.length }
     }
     const parser = createChunkedParser(text, {
-      canRetract: (blocks) => blocks.every((b) => !b.dirty && b.id !== session.focusedId),
+      canRetract: (blocks) => blocks.every((b) => canReplaceParsedBlock(b, text)),
     })
     const blocks: BlockView[] = []
     let covered = 0
     while (!parser.done) {
-      applyParseStep(blocks, parser.step(0))
+      applyParseStep(blocks, parser.step(0), parser.text)
       covered = blocks.at(-1)?.end ?? 0
       if (covered >= PROGRESSIVE_HEAD || covered >= text.length) break
     }
@@ -799,50 +797,16 @@ export function createDocumentEditor({
   }
 
   function loadSession(path: string, raw: string, mtimeMs = Date.now(), byteLen?: number) {
-    // 换文档先关掉查找栏：它属于上一篇——留着会拿旧查询去搜新文档，
-    // 高亮还要等下一次 refresh 才重画，中间那一眼是自相矛盾的。
-    closeFindBar()
-    destroyBlockEditor(false)
-    blockHistory.clear()
-    // 「刚编辑过的那块」也属于上一篇：留着会让 ⌘Z 去摸一张不存在的块。
-    lastEditedId = null
-    // 两条撤销栈属于上一篇：不清掉的话，打开新文档后 ⌘Z 会把旧正文
-    // replaceWholeDocument 进来，⌘S 就把旧文档写进新文件。
-    operations.clearUndo()
-    sourceEditor.destroy(false)
-    large.destroy()
-    session.focusedId = null
-    paintGeneration++
-    parseGeneration++
-    parsePauseTicket++
-    activeParser = null
-    blocksEl.clear()
-    lastPaint.clear()
-    parsedRaw.clear()
-    liveText.clear()
-    containGen++
-    containStale = true
-    contentEl.classList.remove('large-doc', 'source-doc', 'blocks-cv')
-    document.documentElement.classList.remove('large-file')
-    session.source = createSourceDocument(path, raw, mtimeMs)
-    // 换文档 = 另一次保存生命周期：「保存中 / 已保存时间」都属于上一篇
-    session.saving = false
-    session.savedAt = null
-    setCurrentMdPath(session.source.path)
+    const source = createSourceDocument(path, raw, mtimeMs)
+    resetDocumentState(source)
     // 大文件逃生舱：超预算就不解析、不建块，整篇交给一个裸 CM（见 largeDocument.ts）。
     // 字节数由壳给出（read_file 的 byte_len）；浏览器预览退回 Blob 大小。
     const bytes = byteLen ?? new Blob([raw]).size
-    const text = session.source.text
+    const text = source.text
     // 先做开解析前的廉价预检（字节上限 + 切不开的巨块）；过了才同步解析首屏，
     // 再按首屏密度投射全文块数。超过可交互预算就转纯文本，不必把几万块画进 DOM。
     const opened = large.configure(text, bytes) ? null : beginOpen(text)
-    if (opened === null || large.overBlockBudget(opened.blocks.length, opened.covered, text.length)) {
-      session.blocks = []
-      session.originals = new Map()
-      session.focusedId = null
-      session.dirty = false
-      session.structuralDirty = false
-    } else {
+    if (opened && !large.overBlockBudget(opened.blocks.length, opened.covered, text.length)) {
       session.blocks = opened.blocks
       // 空文件必须**仍然是一份可编辑的文档**：整篇没有块时合成一个空段落。
       // "没打开文件"是两件事，界面上不能表现成同一件事（记事本、Typora 都允许空文件直接打字）。
@@ -859,17 +823,9 @@ export function createDocumentEditor({
       if (session.blocks.length > 0 && session.blocks.every((b) => b.raw.trim() === '')) {
         pendingEmptyFocus = session.blocks[0]?.id ?? null
       }
-      session.focusedId = null
-      session.dirty = false
-      session.structuralDirty = false
     }
-    // 新文档的块档编辑会话从这里开始。这里必须记**实际正文**而不是 null：
-    // 记 null 等于「这段会话没有起点」，之后第一次切档会因为无从比较而漏掉撤销项
-    // （实测表现：块档里改了字，切到源码档按 ⌘Z 撤不回来）。
-    modeSessionStart = session.source.text
+    modeSessionStart = text
     setDocumentTitle(path)
-    shells.reset()
-    invalidateBlockIndex()
     contentEl.innerHTML = ''
     contentEl.scrollTop = 0
     // 有文档了就把「纸页」表面还回来（空态撤掉的纸面底色与描边，见 loadState.ts）
@@ -907,13 +863,13 @@ export function createDocumentEditor({
     renderOutline()
     restoreReadingPosition()
     // 复位脏点/保存按钮/状态行（换文档前的 dirty 类不能留着）
-    markDirty()
+    refreshDirty()
   }
 
   /** 常规块 IR 档：首屏渲染 + 阅读位置 + 大纲。 */
   function activateIrMode(): void {
     render()
-    markDirty()
+    refreshDirty()
     // 恢复上次的阅读位置。放在 render 之后：需要块已经进 DOM 才能滚到位。
     // 用 rAF 等一帧，避免和 render 的布局在同一帧里打架。
     restoreReadingPosition()
@@ -927,7 +883,10 @@ export function createDocumentEditor({
       const id = pendingEmptyFocus
       pendingEmptyFocus = null
       setViewMode('edit')
-      requestAnimationFrame(() => focusBlock(id))
+      const sessionId = session.sessionId
+      requestAnimationFrame(() => {
+        if (sessionId === session.sessionId && blocksMounted()) focusBlock(id)
+      })
     }
     large.clearLargeFileBar()
   }
@@ -1087,13 +1046,15 @@ export function createDocumentEditor({
     if (!sourceEditor.isActive() || !session.source) return
     // 行尾按磁盘原文还原：CM 里只有 LF，直接拿它重解析块，
     // 混合换行的文件会整篇改字节（撞产品红线）。
-    const text = sourceEditor.editedText()
+    const text = sourceEditor.saveText()
     const changed = sourceEditor.changedSinceMount()
     const dirty = sourceEditor.isDirty()
     // 源码档这一段到此为止：必须在 destroy 之前结算，承载还在才取得到正文。
     settleModeSession()
     sourceEditor.destroy(true)
     if (!changed) {
+      session.structuralDirty = dirty
+      refreshDirty()
       // 正文没变，块表沿用——但大纲还停在源码档那句「不提供」上，得重画回来。
       // 不能只靠 outline.refresh()：它按标题签名判断，签名没变就不会重建。
       renderOutline()
@@ -1111,7 +1072,7 @@ export function createDocumentEditor({
     // 块表已换：块档新一段从这份正文算起。
     modeSessionStart = text
     // 块表换了，重算脏状态并让大纲跟上（源码档里改的标题到这里才落地）。
-    markDirty()
+    refreshDirty()
   }
 
   async function render() {
@@ -1571,16 +1532,14 @@ export function createDocumentEditor({
     if (session.focusedId === null || !cm) return
     const block = session.blocks.find((b) => b.id === session.focusedId)
     if (!block) return
-    const text = cm.view.state.doc.toString()
-    const original = session.originals.get(block.id) ?? block.raw
-    // syncBlockText 可能已经把 raw 改成编辑器里的文本。来源要在那之前记下。
+    // 每笔输入都已通过 syncBlockText 同步。失焦只结算解析，不能再用 CM 的 LF
+    // 文本覆盖原文，否则光标路过一个混合行尾的块也会改动磁盘字节。
+    const text = block.raw
     const from = parsedSource(parsedRaw, block.id, block.raw)
-    block.raw = text
-    block.dirty = text !== original
     // 只在树落后于当前原文时重解析。dirty 回答不了这件事：删回磁盘原文后它是 false。
     // 原文没变则不动，details 的 html 降级树要留在原地。
     if (mdastNeedsReparse(from, text)) reparseBlock(block, text)
-    markDirty()
+    refreshDirty()
   }
 
   function focusBlock(id: string, intent?: CaretIntent) {
@@ -1607,7 +1566,7 @@ export function createDocumentEditor({
       const prev = session.blocks.find((b) => b.id === prevId)
       if (prev) {
         requestAnimationFrame(() => {
-          if (session.focusedId === prev.id) return
+          if (session.focusedId === prev.id || findBlock(prev.id) !== prev) return
           paintBlock(prev)
         })
       }
@@ -1698,32 +1657,45 @@ export function createDocumentEditor({
     return surface().saveText()
   }
 
-  function getNormalizedText(): string {
+  function prepareSave(): DocumentSurface {
     const surf = surface()
     // 块档存盘前先收拢聚焦块：finalizeFocused 会关选中气泡这类交互件，
     // 有副作用就不能塞进 blocks.saveText——恢复草稿走定时器，不该碰它。
     if (surf.kind === 'blocks') finalizeFocused()
-    return surf.saveText()
+    return surf
   }
 
-  function retargetSource(path: string): void {
-    session.source = createSourceDocument(path, session.source!.text, 0)
-    // 未命名文档第一次落盘：顶栏 / document.title / 原生标题一起换到真实文件名
-    setDocumentTitle(path)
+  function getNormalizedText(): string {
+    return prepareSave().saveText()
   }
 
-  function markSaved(normalized: string, mtimeMs: number | undefined): void {
-    session.saving = false
-    session.savedAt = Date.now()
-    // source.text 是所有承载共用的磁盘基线：源码档挂载的正文与判脏基准、
-    // restoreWhole 的脏判据、未编辑原样保存，都拿它当「磁盘上是什么」。
-    // 存盘成功，无论当前是哪个承载，都得把它挪到新正文。
-    if (session.source) session.source.text = normalized
-    // 其余基线是承载自己的事：块表对 originals、整篇 CM 对各自的 disk 基准。
-    surface().markSaved(normalized)
-    if (typeof mtimeMs === 'number') {
-      session.source!.mtimeMs = mtimeMs
+  function captureSave(): SaveSnapshot {
+    return prepareSave().captureSave(documentVersion(session))
+  }
+
+  function restoreDraft(raw: string): boolean {
+    const source = session.source
+    if (!source || session.dirty) return false
+    // 恢复只替换正文，保留路径、磁盘原文、编码与 mtime。回到磁盘原文仍可判净。
+    const draft = createSourceDocument(source.path, raw, source.mtimeMs)
+    const text = source.newline === 'mixed' ? raw.slice(draft.hasBom ? 1 : 0) : draft.text
+    if (blocksMounted()) {
+      destroyBlockEditor(false)
+      destroyMermaidPanel()
     }
+    return surface().restoreWhole(text)
+  }
+
+  function markSaved(snapshot: SaveSnapshot, path: string, mtimeMs: number | undefined): boolean {
+    const previous = session.source?.path
+    if (!acceptSave(session, snapshot, path, mtimeMs)) return false
+    if (previous !== path) {
+      setCurrentMdPath(path)
+      setDocumentTitle(path)
+      // 相对图片以新路径为准，正在输入的 CM 不重挂。
+      lastPaint.clear()
+    }
+    surface().markSaved(snapshot)
     if (blocksMounted()) {
       if (cm && session.focusedId) {
         // ⌘S 不拆正在编辑的块：打字时 raw 已实时同步（syncBlockText），模型即最新。
@@ -1743,24 +1715,34 @@ export function createDocumentEditor({
       }
       render()
     }
-    markDirty()
+    refreshDirty('save')
+    return !session.dirty
   }
 
   function setSaving(on: boolean): void {
     session.saving = on
-    // 借 markDirty 的通知链刷新保存按钮与状态行（dirty 本身不变）
-    markDirty()
+    onDirty()
   }
 
   function resetDocument(): void {
-    // 关文档也关查找栏：否则它会浮在空态上，还留着上一篇的查询与命中标记。
+    resetDocumentState(null)
+    refreshDirty()
+  }
+
+  /** 关闭、重载、打开都要使上一份正文的后台任务和编辑历史失效。 */
+  function resetDocumentState(source: DocumentSession['source']): void {
     closeFindBar()
     destroyBlockEditor(false)
     blockHistory.clear()
-    // 同上（loadSession）：上一份文档的编辑目标不能跨文档活下去。
+    destroyMermaidPanel()
+    blocksEl.clear()
+    liveText.clear()
+    pendingEmptyFocus = null
+    caretIntent = null
+    modeSessionStart = null
     lastEditedId = null
     operations.clearUndo()
-    // 与 loadSession 对齐：旧时间片不能再往已经清空的会话里追加块。
+    // 旧时间片不能再往下一次会话里追加块。
     paintGeneration++
     parseGeneration++
     parsePauseTicket++
@@ -1773,14 +1755,8 @@ export function createDocumentEditor({
     sourceEditor.destroy(false)
     lastPaint.clear()
     parsedRaw.clear()
-    session.source = null
-    session.focusedId = null
-    session.dirty = false
-    session.structuralDirty = false
-    session.saving = false
-    session.savedAt = null
-    session.originals = new Map()
-    setCurrentMdPath(null)
+    resetSession(session, source)
+    setCurrentMdPath(source?.path ?? null)
     large.clearLargeFileBar()
     containGen++
     containStale = true
@@ -1788,17 +1764,8 @@ export function createDocumentEditor({
     document.documentElement.classList.remove('large-file')
   }
 
-  function clearBlocks(): void {
-    session.blocks = []
-  }
-
-  function clearBlockElements(): void {
-    blocksEl.clear()
-    lastPaint.clear()
-  }
-
   function acceptDiskMtime(mtimeMs: number): void {
-    if (session.source) session.source.mtimeMs = mtimeMs
+    if (session.source) session.source = { ...session.source, mtimeMs }
   }
 
   function getSession(): DocumentSession {
@@ -1833,17 +1800,15 @@ export function createDocumentEditor({
     focusBlock,
     defocus,
     finalizeFocused,
-    markDirty,
-    markStructuralDirty,
+    onContentChange,
+    restoreDraft,
     allRawText,
     getNormalizedText,
     draftText,
-    retargetSource,
+    captureSave,
     markSaved,
     setSaving,
     resetDocument,
-    clearBlocks,
-    clearBlockElements,
     acceptDiskMtime,
     insertImageMarkdownAtCaret,
     replaceInDocument,
