@@ -19,8 +19,7 @@ export async function mountControllers() {
       saveCalls.push({ path, text, mtimeMs, force })
       return saveQueue.length ? saveQueue.shift() : { ok: true, current_mtime_ms: 9 }
     },
-    watch: async () => {},
-    bindDocument: async () => {},
+    bindDocument: async () => true,
     recentList: async () => [],
     recentClear: async () => {},
     onOpen: async () => () => {},

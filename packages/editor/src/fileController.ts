@@ -7,7 +7,6 @@ import {
   pickSavePath,
   read,
   save,
-  watch,
   type ReadResult,
   bindDocument,
   recentList,
@@ -38,7 +37,6 @@ const defaultFileIO = {
   pickSavePath,
   read,
   save,
-  watch,
   bindDocument,
   recentList,
   recentClear,
@@ -79,21 +77,58 @@ export function createFileController({ editor, chrome, io = defaultFileIO }: Fil
   let readTicket = 0
   let recentTicket = 0
 
-  function bindPath(path: string): void {
-    if (io.detectEnv() !== 'shell' || !isAbsolutePath(path)) return
-    void io.bindDocument(path)
-    void io.watch(path)
+  // 串行处理换绑，防止旧 IPC 回执或回滚覆盖下一篇文档。绑定完成后才允许首次渲染图片。
+  let binding: Promise<void> | null = null
+
+  async function replaceSession(ticket: number, path: string | null, commit: () => void): Promise<void> {
+    const version = documentVersion(editor.getSession())
+    const current = () => ticket === readTicket && sameVersion(version, editor.getSession()) && !editor.getSession().saving
+    const apply = () => {
+      const { dirty, source } = editor.getSession()
+      if (dirty && source) recovery.discard(source.path)
+      commit()
+    }
+    if (io.detectEnv() !== 'shell') {
+      if (current()) apply()
+      return
+    }
+    const bind = (target: string | null) => {
+      const disk = target !== null && isAbsolutePath(target)
+      return io.bindDocument(disk ? target : null, target !== null && !disk)
+    }
+    const run = async () => {
+      if (!current()) return
+      try {
+        if (!(await bind(path))) return
+        if (!current()) {
+          // 等待期间用户继续输入或另选文件，恢复仍在屏幕上的会话。
+          await bind(editor.getSession().source?.path ?? null)
+          return
+        }
+      } catch (err) {
+        console.error('[lector] bind document', err)
+        showToast(t('openFailed'))
+        return
+      }
+      apply()
+    }
+    const done = binding ? binding.then(run, run) : run()
+    binding = done
+    try {
+      await done
+    } finally {
+      if (binding === done) binding = null
+    }
   }
 
   const { persistToDisk, saveAsFlow } = createDocumentSave({
     editor, io, reloadFromDisk,
+    pendingBinding: () => binding,
     renderStatus: () => chrome.renderStatus(),
     onSaved: (previous, path) => {
       hideExternalBar()
-      if (path !== previous) {
-        recovery.discard(previous)
-        bindPath(path)
-      }
+      // 首次保存和另存为由壳在写盘成功后换绑，失败保留原有绑定。
+      if (path !== previous) recovery.discard(previous)
     },
   })
 
@@ -144,7 +179,6 @@ export function createFileController({ editor, chrome, io = defaultFileIO }: Fil
     editor.loadSession(path, raw, mtimeMs, byteLen)
     recovery.inspect(path, raw)
     window.dispatchEvent(new Event('lector:doc-changed'))
-    bindPath(path)
   }
 
   /** 所有打开入口先读成功，再针对当前版本确认是否放弃未保存改动。 */
@@ -152,10 +186,12 @@ export function createFileController({ editor, chrome, io = defaultFileIO }: Fil
     if (ticket !== readTicket) return
     const session = editor.getSession()
     const version = documentVersion(session)
+    if (io.detectEnv() === 'shell' && session.source?.path === result.path) return
     if (session.dirty && !(await confirmDiscard())) return
     if (ticket !== readTicket || !sameVersion(version, editor.getSession()) || session.saving) return
-    if (session.dirty && session.source) recovery.discard(session.source.path)
-    loadSession(result.path, result.content, result.mtime_ms, result.byte_len)
+    await replaceSession(ticket, result.path, () => {
+      loadSession(result.path, result.content, result.mtime_ms, result.byte_len)
+    })
   }
 
   /**
@@ -196,7 +232,8 @@ export function createFileController({ editor, chrome, io = defaultFileIO }: Fil
   async function canLeave(body: string): Promise<boolean> {
     const session = editor.getSession()
     const version = documentVersion(session)
-    if (!session.dirty) return !session.saving
+    if (session.saving) return false
+    if (!session.dirty) return true
     const choice = await showDialog({
       title: t('newUnsavedTitle'),
       body,
@@ -212,22 +249,27 @@ export function createFileController({ editor, chrome, io = defaultFileIO }: Fil
       const now = editor.getSession()
       return saved && now.sessionId === version.sessionId && !now.dirty
     }
-    if (choice !== 'discard') return false
-    if (session.source) recovery.discard(session.source.path)
-    return true
+    return choice === 'discard'
   }
 
   async function newDocument(): Promise<void> {
-    if (await canLeave(t('newUnsavedBody'))) loadSession(t('untitledName'), '')
+    const ticket = ++readTicket
+    if (!(await canLeave(t('newUnsavedBody')))) return
+    const path = t('untitledName')
+    await replaceSession(ticket, path, () => loadSession(path, ''))
   }
 
   async function closeFile(): Promise<void> {
-    if (!editor.getSession().source || !(await canLeave(t('closeUnsavedBody')))) return
-    readTicket++
-    recovery.reset()
-    editor.resetDocument()
-    hideExternalBar()
-    renderEmptyState()
+    if (!editor.getSession().source) return
+    const ticket = ++readTicket
+    if (!(await canLeave(t('closeUnsavedBody')))) return
+    await replaceSession(ticket, null, () => {
+      readTicket++
+      recovery.reset()
+      editor.resetDocument()
+      hideExternalBar()
+      renderEmptyState()
+    })
   }
 
   /** 当前文档的磁盘绝对路径；未命名占位路径返回 null（壳侧同样会拒绝）。 */
@@ -362,8 +404,12 @@ export function createFileController({ editor, chrome, io = defaultFileIO }: Fil
   function bindCloseGuard(): void {
     if (io.detectEnv() === 'shell') {
       void io.onCloseRequest(async () => {
+        if (binding || editor.getSession().saving) return 'stay'
         if (!getSettings().closeAlwaysConfirmsChanges) return 'close'
-        return (await canLeave(t('closeUnsavedBody'))) ? 'close' : 'stay'
+        if (!(await canLeave(t('closeUnsavedBody')))) return 'stay'
+        const { dirty, source } = editor.getSession()
+        if (dirty && source) recovery.discard(source.path)
+        return 'close'
       })
     } else {
       window.addEventListener('beforeunload', (e) => {
@@ -444,11 +490,16 @@ export function createFileController({ editor, chrome, io = defaultFileIO }: Fil
     recentTicket++
     chrome.setDocPresent(false)
     renderLoadingStateView(loadStateDeps)
+    let path: string | null = null
     try {
-      const path = await io.takePendingOpen()
+      path = await io.takePendingOpen()
       if (path && ticket === readTicket) await acceptOpen(ticket, await io.read(path))
     } catch (err) {
       console.error('[lector] pending open', err)
+    }
+    if (path && !editor.getSession().source && !binding && io.detectEnv() === 'shell') {
+      // 冷启动读失败或被取消，取走的待打开路径仍占着壳侧登记。
+      await replaceSession(readTicket, null, () => {})
     }
     // 包括期间打开对话框又取消的情况，不能让窗口停在加载态。
     if (!editor.getSession().source) renderEmptyState()

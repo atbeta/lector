@@ -9,13 +9,14 @@ import { baseName, isAbsolutePath } from './paths.ts'
 interface SaveDeps {
   editor: Pick<DocumentEditor, 'getSession' | 'captureSave' | 'markSaved' | 'setSaving'>
   io: Pick<typeof import('@lector/shell-web'), 'detectEnv' | 'pickSavePath' | 'save'>
+  pendingBinding(): Promise<void> | null
   renderStatus(): void
   reloadFromDisk(): Promise<void>
   onSaved(previousPath: string, path: string): void
 }
 
 /** 同一会话串行写盘。排到队首再取快照和 mtime，重复保存干净版本不发第二次 IO。 */
-export function createDocumentSave({ editor, io, renderStatus, reloadFromDisk, onSaved }: SaveDeps) {
+export function createDocumentSave({ editor, io, pendingBinding, renderStatus, reloadFromDisk, onSaved }: SaveDeps) {
   let tail: { sessionId: number; done: Promise<boolean> } | null = null
 
   function enqueue(saveAs: boolean, force: boolean): Promise<boolean> {
@@ -55,13 +56,22 @@ export function createDocumentSave({ editor, io, renderStatus, reloadFromDisk, o
     const mtime = path === source.path && !saveAs ? source.mtimeMs : 0
     let overwrite = force || saveAs
     while (current()) {
+      // 文件选择或冲突对话框返回时，旧会话可能正在换绑，不能再把壳切回旧路径。
+      let pending = pendingBinding()
+      while (pending) {
+        await pending
+        if (!current()) return false
+        pending = pendingBinding()
+      }
       let result: SaveResult
       editor.setSaving(true)
       renderStatus()
       try {
         result = await io.save(path, content, mtime, overwrite)
       } catch (err) {
-        if (current()) showToast(`${t('saveFailed')}：${String(err)}`)
+        if (current()) {
+          showToast(err === 'document_in_use' ? t('saveTargetInUse') : `${t('saveFailed')}：${String(err)}`)
+        }
         return false
       } finally {
         if (current()) {

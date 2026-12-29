@@ -14,6 +14,14 @@ pub(crate) fn canonical(path: &str) -> Option<PathBuf> {
   fs::canonicalize(path).ok()
 }
 
+/// 另存为的新文件还无法规范化，先规范化父目录，保证写盘前后的去重键一致。
+pub(crate) fn document_key(path: &str) -> PathBuf {
+  let p = std::path::Path::new(path);
+  canonical(path)
+    .or_else(|| Some(p.parent()?.canonicalize().ok()?.join(p.file_name()?)))
+    .unwrap_or_else(|| p.to_path_buf())
+}
+
 /// 本应用能打开的文档扩展名表（open_if_markdown 与 open_link 共用一份）。
 pub fn is_text_doc(path: &std::path::Path) -> bool {
   matches!(

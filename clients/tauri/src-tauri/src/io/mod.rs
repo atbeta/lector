@@ -9,13 +9,14 @@ pub(crate) mod clipboard_image;
 pub(crate) mod commands;
 pub(crate) mod fs;
 pub(crate) mod portable;
+mod binding;
 mod watch;
 mod window;
 
 pub use commands::{clear_recent, load_recent, remove_recent};
 pub use fs::{is_image_ext, is_text_doc};
-pub use watch::WatcherStore;
+pub use binding::WindowRegistry;
 pub use window::{
   close_unused_startup_window, ensure_main_window, ensure_startup_window_if_idle, forget_window,
-  open_path, schedule_startup_window, PendingOpens, WindowRegistry,
+  focus_window, open_path, schedule_startup_window,
 };

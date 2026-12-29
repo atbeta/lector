@@ -1,11 +1,6 @@
 use std::{
-  collections::{HashMap, HashSet},
   fs,
-  path::PathBuf,
-  sync::{
-    atomic::{AtomicU64, Ordering},
-    Mutex,
-  },
+  sync::atomic::{AtomicU64, Ordering},
 };
 
 #[cfg(target_os = "windows")]
@@ -18,8 +13,7 @@ use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder};
 #[cfg(target_os = "windows")]
 use tauri::Emitter;
 
-use super::{fs::canonical, watch::unwatch};
-use crate::protocol;
+use super::{binding::WindowRegistry, fs::document_key};
 
 /// 这个 URL 是不是本应用自己的页面（也就是「可以留在 webview 里」的）。
 ///
@@ -63,129 +57,34 @@ fn is_app_url(url: &Url) -> bool {
   }
 }
 
-/// path → window label，同一文件只开一个窗口。
-#[derive(Default)]
-pub struct WindowRegistry(pub Mutex<HashMap<PathBuf, String>>);
-
-/// 新建窗口尚未就绪时，路径先挂在这里。
-#[derive(Default)]
-pub struct PendingOpens(pub Mutex<HashMap<String, String>>);
-
 static WINDOW_SEQ: AtomicU64 = AtomicU64::new(0);
 
-pub(crate) fn rebuild_allowed_dirs(app: &AppHandle) {
-  let registry = app.state::<WindowRegistry>();
-  let allowed = app.state::<protocol::AllowedDirs>();
-  let paths: Vec<PathBuf> = crate::lock(&registry.0).keys().cloned().collect();
-  protocol::reset_dirs(&allowed);
-  for p in paths {
-    protocol::allow_dir(&allowed, &p.to_string_lossy());
-  }
-}
-
-/// 窗口销毁：从路径表、watcher、协议白名单里拿掉。
 pub fn forget_window(app: &AppHandle, label: &str) {
-  let registry = app.state::<WindowRegistry>();
-  let dropped = {
-    let mut map = crate::lock(&registry.0);
-    let hit = map.iter().find(|(_, l)| l.as_str() == label).map(|(p, _)| p.clone());
-    if let Some(ref p) = hit {
-      map.remove(p);
-    }
-    hit
-  };
-  if let Some(p) = dropped {
-    unwatch(app, &p);
-  }
-  let pending = app.state::<PendingOpens>();
-  crate::lock(&pending.0).remove(label);
-  rebuild_allowed_dirs(app);
+  app.state::<WindowRegistry>().unbind(label, false);
 }
 
-/// 正在建窗中的路径。
-///
-/// `open_link` 为了不卡 UI 线程，把建窗挪到了 spawn 出去的线程（见 io/commands.rs
-/// 的注释）。同步命令时代这件事天然串行：调用方就在那一个线程上，前一次建完才轮到
-/// 下一次。改成 spawn 之后，同一路径的两次点击（双击链接）会真的并行进来，两个线程
-/// 都查不到已有窗口、各建一扇——一次双击得到两扇同文件窗口。
-///
-/// 用「先登记后建窗」而不是拿一把锁包住整个建窗过程：后者会引入新的死锁——主线程
-/// 也会走 `open_path`（菜单「最近打开」），一旦主线程正卡在等锁、而持锁的线程又
-/// 在等主线程把窗口建完，就又是本次修的那种卡死。登记表只在插入/移除时短暂取锁，
-/// 从不跨越建窗，所以没有这个风险。
-static BUILDING: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
-
-/// 退出作用域时把路径从 BUILDING 里移除（建窗失败、panic 都一样）。
-struct BuildingGuard(PathBuf);
-
-impl Drop for BuildingGuard {
-  fn drop(&mut self) {
-    if let Some(set) = crate::lock(&BUILDING).as_mut() {
-      set.remove(&self.0);
+/// 重复打开只聚焦，不发重读事件，以免覆盖已有编辑。
+pub fn focus_window(app: &AppHandle, label: &str) {
+  if let Some(win) = app.get_webview_window(label) {
+    if win.is_minimized().unwrap_or(false) {
+      let _ = win.unminimize();
     }
-  }
-}
-
-/// 占住一个路径，返回 None 表示别人正在建这扇窗。
-///
-/// 撞上就放弃，而不是等待：菜单「最近打开」是在主线程上调 `open_path` 的，
-/// 一旦主线程撞上「另一个线程正在建同一个文件」，在那儿睡到对方建完就是把死锁
-/// 换成了冻屏，同样不能接受。而双击链接的第二次点击本来就冗余——第一扇窗马上
-/// 就会出现，「放弃」又永远不会阻住任何线程。
-fn claim_building(key: &PathBuf) -> Option<BuildingGuard> {
-  let mut slot = crate::lock(&BUILDING);
-  let set = slot.get_or_insert_with(HashSet::new);
-  if set.insert(key.clone()) {
-    Some(BuildingGuard(key.clone()))
-  } else {
-    None
+    let _ = win.set_focus();
   }
 }
 
 /// 打开一篇文档：去重（已开则聚焦），否则新建窗口并记下 pending path。
 pub fn open_path(app: &AppHandle, path: &str) {
-  let canon = canonical(path).unwrap_or_else(|| PathBuf::from(path));
-  protocol::allow_dir(&app.state::<protocol::AllowedDirs>(), path);
+  let key = document_key(path);
   let registry = app.state::<WindowRegistry>();
-  let key = canon.clone();
-
-  // 同一路径正在另一个线程里建窗：放弃这次调用。绝不等待——主线程（菜单
-  // 「最近打开」）也会走到这里，任何形式的等待都是又一种冻屏。
-  let Some(claim) = claim_building(&key) else {
-    log::info!("[win] 同一文档正在建窗，跳过：{}", key.display());
-    return;
-  };
-
-  let existing = {
-    let map = crate::lock(&registry.0);
-    map.get(&key).cloned()
-  };
-
-  if let Some(label) = existing {
-    if let Some(win) = app.get_webview_window(&label) {
-      // 只聚焦，不发 lector:open。注册表条目存在就意味着该窗口的 web 层已加载
-      // 此文档（bind_document 在加载完成后才写注册表，新窗口的加载由 pending-open
-      // 覆盖）。此前这里 win.emit("lector:open") 有两个害处：
-      //   1. Tauri 2 的 Emitter::emit 是广播给**所有**窗口——显示别的文档的窗口
-      //      也会收到并加载这条路径，bind_document 覆盖它自己的注册表键，之后
-      //      再开那个文档就重复建窗（多文档时打开已打开的文件会又开一个/串窗）。
-      //   2. 即便定向发送，web 层收到也会无条件重读重载，脏文档还会弹丢弃确认。
-      // 最小化的窗口 set_focus 只给焦点不还原（任务栏图标只闪不弹）——先还原再聚焦。
-      if win.is_minimized().unwrap_or(false) {
-        let _ = win.unminimize();
-      }
-      let _ = win.set_focus();
-      return;
-    }
-    // 登记还在、窗口已关：清掉再新建
-    crate::lock(&registry.0).remove(&key);
-    unwatch(app, &key);
-  }
 
   let seq = WINDOW_SEQ.fetch_add(1, Ordering::Relaxed);
   let label = format!("doc-{seq}");
-  let pending = app.state::<PendingOpens>();
-  crate::lock(&pending.0).insert(label.clone(), path.to_string());
+  // 建窗前占位。Web 端可能在 build 返回前就绑定、关闭或换文档，成功后不能再覆盖。
+  if let Err(existing) = registry.reserve(&label, key, path) {
+    focus_window(app, &existing);
+    return;
+  }
 
   // 标题在**建窗时**就设成目标文档的名字，而不是先写 "Lector" 等 Web 层来纠正：
   // 首帧必然先出现那个占位标题，随后才切成文档名——用户看到的是"标题栏先闪一下
@@ -198,16 +97,12 @@ pub fn open_path(app: &AppHandle, path: &str) {
   match built {
     Ok(_w) => {
       log::info!("[win] 文档窗口已就绪 {label}");
-      let _ = crate::lock(&registry.0).insert(key, label);
     }
     Err(e) => {
-      crate::lock(&pending.0).remove(&label);
+      forget_window(app, &label);
       log::error!("failed to open window {label}: {e}");
     }
   }
-  // 占位留到注册表写完才释放：否则等在外面的线程会看到一个「既没在建、也没
-  // 登记」的空档，又建一扇同样的窗。
-  drop(claim);
 }
 
 /// 窗口边框的平台差异，单独成函数以便单测（无 GUI 也能验配置对不对）。
@@ -369,14 +264,6 @@ pub fn should_create_startup_window(argv_has_files: bool, already_has_window: bo
   !argv_has_files && !already_has_window
 }
 
-/// `main` 是不是还停在欢迎空态（没绑定文档、也没有 pending）。
-///
-/// Finder 双击打开时，setup 可能因为 argv 为空先建了一个空的「Lector」窗；
-/// 文档窗起来之后，这个空窗就是多出来的那个实例。
-pub fn is_unused_startup_window(bound: bool, has_pending: bool) -> bool {
-  !bound && !has_pending
-}
-
 /// 没有任何窗口时补一扇空主窗。给 macOS 的 Ready / Reopen 用：
 /// 启动时 argv 空不代表没文件，空窗必须等 Opened 有机会先跑。
 pub fn ensure_startup_window_if_idle(app: &AppHandle) {
@@ -410,10 +297,7 @@ pub fn close_unused_startup_window(app: &AppHandle) {
     return;
   };
   let registry = app.state::<WindowRegistry>();
-  let bound = crate::lock(&registry.0).values().any(|l| l == "main");
-  let pending = app.state::<PendingOpens>();
-  let has_pending = crate::lock(&pending.0).contains_key("main");
-  if !is_unused_startup_window(bound, has_pending) {
+  if !registry.is_empty("main") {
     return;
   }
   log::info!("[win] 关闭未使用的启动空窗");
@@ -739,8 +623,12 @@ mod tests {
 
   #[test]
   fn unused_main_can_be_closed_after_finder_open() {
-    assert!(is_unused_startup_window(false, false));
-    assert!(!is_unused_startup_window(true, false));
-    assert!(!is_unused_startup_window(false, true));
+    let registry = WindowRegistry::<()>::default();
+    assert!(registry.is_empty("main"));
+    registry.unbind("main", true);
+    assert!(!registry.is_empty("main"));
+    registry.unbind("main", false);
+    registry.reserve("main", "a.md".into(), "a.md").unwrap();
+    assert!(!registry.is_empty("main"));
   }
 }

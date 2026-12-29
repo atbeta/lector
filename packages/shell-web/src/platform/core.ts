@@ -48,11 +48,12 @@ export async function tauriApi(): Promise<TauriApi> {
   if (!apiPromise) {
     apiPromise = Promise.all([
       import('@tauri-apps/api/core'),
-      import('@tauri-apps/api/event'),
-    ]).then(([core, event]) => ({
+      import('@tauri-apps/api/webviewWindow'),
+    ]).then(([core, webview]) => ({
       invoke: <T>(cmd: string, args?: unknown) => core.invoke<T>(cmd, args as Record<string, unknown>),
+      // event.listen 默认订阅 Any，连发往其他窗口的定向事件也会收到。
       listen: <T>(name: string, handler: (payload: T) => void) =>
-        event.listen<T>(name, (e) => handler(e.payload)),
+        webview.getCurrentWebviewWindow().listen<T>(name, (e) => handler(e.payload)),
     }))
   }
   return apiPromise

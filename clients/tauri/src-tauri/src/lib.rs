@@ -8,8 +8,7 @@ mod snap;
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, EventTarget, Manager, RunEvent};
 
-use io::{open_path, PendingOpens, WatcherStore, WindowRegistry};
-use protocol::AllowedDirs;
+use io::{open_path, WindowRegistry};
 
 fn open_if_markdown(app: &AppHandle, path: &str) -> bool {
   // 扩展名表与 open_link 共用一份（io::is_text_doc）
@@ -46,7 +45,7 @@ fn drag_hover_kind(paths: &[PathBuf]) -> &'static str {
 ///
 /// 这些锁保护的只是哈希表/集合，临界区里没有「写了一半」的中间态：中毒（某线程
 /// panic 时正持锁）之后，数据本身仍然一致。而 `lock().unwrap()` 会把一次局部
-/// panic 放大成**之后每一次取锁都 panic**——路径表、watcher、协议白名单接连失效，
+/// panic 放大成**之后每一次取锁都 panic**——路径登记、文件监听、图片访问接连失效，
 /// 整个壳不可用。恢复出内部数据继续用，让故障停在它该停的那一层。
 pub(crate) fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
   m.lock().unwrap_or_else(|e| e.into_inner())
@@ -66,10 +65,7 @@ pub fn run() {
     None => window_state,
   };
   let app = tauri::Builder::default()
-    .manage(WindowRegistry::default())
-    .manage(WatcherStore::default())
-    .manage(AllowedDirs::default())
-    .manage(PendingOpens::default())
+    .manage::<WindowRegistry>(WindowRegistry::default())
     .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
       // 这个回调是在插件隐藏窗口的**窗口过程**里被调的（WM_COPYDATA 处理中，
       // 见 tauri-plugin-single-instance 的 windows.rs）——和 snap.rs 踩过的是同一类坑：
@@ -148,8 +144,8 @@ pub fn run() {
       Ok(())
     })
     .register_uri_scheme_protocol("lector-file", |ctx, request| {
-      let allowed = ctx.app_handle().state::<AllowedDirs>();
-      protocol::handle(&allowed, request)
+      let dir = ctx.app_handle().state::<WindowRegistry>().directory(ctx.webview_label());
+      protocol::handle(dir.as_deref(), request)
     })
     .invoke_handler(tauri::generate_handler![
       io::commands::read_file,
@@ -161,7 +157,6 @@ pub fn run() {
       io::commands::open_with_app,
       io::commands::app_info,
       io::commands::reveal_in_folder,
-      io::commands::watch,
       io::commands::take_pending_open,
       io::commands::read_clipboard,
       io::commands::copy_image,
@@ -294,13 +289,14 @@ pub fn run() {
           // 文档在拖入的这个窗口里就地打开：lector:open 链路自带「先读后确认脏
           // 文档」。不走 open_if_markdown——那是新开/聚焦语义，拖放要的是替换当前
           // 窗口内容；多个文档只开第一个，就地打开语义下逐个确认反而混乱。
-          // 但同一文档拖回已显示它的窗口时不发：web 层收到会无条件重读重载，
-          // 脏文档还会弹丢弃确认。注册表（规范化路径）能精确判断"这个窗口已有它"。
+          // 拖回原窗口不重读；其他窗口持有时只聚焦，保留两个窗口的编辑状态。
           if let Some(path) = docs.first() {
-            let canon = io::fs::canonical(path).unwrap_or_else(|| PathBuf::from(path));
             let registry = app.state::<WindowRegistry>();
-            let already_here = lock(&registry.0).get(&canon).map(|l| l == &lbl).unwrap_or(false);
-            if !already_here {
+            if let Some(owner) = registry.owner(&io::fs::document_key(path)) {
+              if owner != lbl {
+                io::focus_window(&app, &owner);
+              }
+            } else {
               let _ = win.emit_to(
                 EventTarget::webview_window(lbl.clone()),
                 "lector:open",

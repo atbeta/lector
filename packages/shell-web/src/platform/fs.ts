@@ -190,12 +190,6 @@ function bytesToBase64(bytes: Uint8Array): string {
 }
 
 
-export async function watch(path: string): Promise<void> {
-  const { invoke } = await tauriApi()
-  await invoke('watch', { path })
-}
-
-
 export async function takePendingOpen(): Promise<string | null> {
   if (detectEnv() !== 'shell') return null
   const { invoke } = await tauriApi()
@@ -234,9 +228,10 @@ export async function recentClear(): Promise<void> {
 }
 
 
-export async function bindDocument(path: string): Promise<void> {
-  if (detectEnv() !== 'shell') return
+/** 壳同步切换路径、图片目录和监听器。目标已由别窗持有时聚焦该窗并返回 false。 */
+export async function bindDocument(path: string | null, untitled: boolean): Promise<boolean> {
+  if (detectEnv() !== 'shell') return true
   const { invoke } = await tauriApi()
-  await invoke('bind_document', { path })
+  return invoke<boolean>('bind_document', { path, untitled })
 }
 

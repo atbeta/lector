@@ -12,7 +12,7 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
 use super::fs::{decode_base64, MAX_IMAGE_BYTES};
-use crate::protocol::AllowedDirs;
+use super::WindowRegistry;
 
 const MAX_EDGE: u32 = 16_384;
 const MAX_RGBA_BYTES: u64 = 256 * 1024 * 1024;
@@ -23,9 +23,9 @@ enum Classified {
   Inline(Vec<u8>),
 }
 
-pub async fn copy_image(app: &AppHandle, source: &str) -> Result<(), String> {
+pub async fn copy_image(app: &AppHandle, label: &str, source: &str) -> Result<(), String> {
   let bytes = match classify(source)? {
-    Classified::Path(path) => read_local(app, &path)?,
+    Classified::Path(path) => read_local(app, label, &path)?,
     Classified::Remote(url) => fetch_remote(url).await?,
     Classified::Inline(bytes) => bytes,
   };
@@ -77,9 +77,9 @@ fn decode_data_image(source: &str) -> Result<Option<Vec<u8>>, String> {
   decode_base64(data).map(Some)
 }
 
-fn read_local(app: &AppHandle, path: &Path) -> Result<Vec<u8>, String> {
+fn read_local(app: &AppHandle, label: &str, path: &Path) -> Result<Vec<u8>, String> {
   let canon = path.canonicalize().map_err(|e| e.to_string())?;
-  if !path_allowed(app, &canon) {
+  if !app.state::<WindowRegistry>().directory(label).is_some_and(|dir| canon.starts_with(dir)) {
     return Err("image is outside the open document".into());
   }
   let meta = std::fs::metadata(&canon).map_err(|e| e.to_string())?;
@@ -91,12 +91,6 @@ fn read_local(app: &AppHandle, path: &Path) -> Result<Vec<u8>, String> {
     return Err("image too large".into());
   }
   Ok(bytes)
-}
-
-fn path_allowed(app: &AppHandle, canon: &Path) -> bool {
-  let allowed = app.state::<AllowedDirs>();
-  let set = crate::lock(&allowed.0);
-  set.iter().any(|dir| canon.starts_with(dir))
 }
 
 async fn fetch_remote(url: url::Url) -> Result<Vec<u8>, String> {

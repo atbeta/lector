@@ -319,4 +319,159 @@ await verify('旧版保存成功后仍为新输入记草稿', async page => {
   }, undefined, { timeout: 5000, polling: 100 })
 })
 
+await verify('切换文件、新建与关闭共用壳绑定，取消打开保留当前路径', async page => {
+  const result = await page.evaluate(async () => {
+    const { io, files, editor } = window.__it
+    io.detectEnv = () => 'shell'
+    const calls = []
+    io.bindDocument = async (path, untitled) => {
+      calls.push([path, untitled, editor.getSession().source?.path ?? null])
+      return true
+    }
+    io.watch = () => { throw Error('监听必须跟随绑定，不能独立发起') }
+    for (const path of ['/review/a.md', null, '/review/b.md']) {
+      io.pickAndRead = async () => path ? { path, content: path, mtime_ms: 1 } : null
+      await files.openFromShellOrDialog()
+    }
+    await files.newDocument()
+    const untitled = editor.getSession().source.path
+    await files.closeFile()
+    return { calls, untitled, closed: !editor.getSession().source }
+  })
+  assert.deepEqual(result.calls, [
+    ['/review/a.md', false, null], ['/review/b.md', false, '/review/a.md'],
+    [null, true, '/review/b.md'], [null, false, result.untitled],
+  ])
+  assert.ok(result.closed)
+})
+
+await verify('其他窗口已持有目标文件时保留当前会话', async page => {
+  const result = await page.evaluate(async () => {
+    const { io, files, editor } = window.__it
+    files.loadSession('/review/a.md', 'original', 1)
+    io.detectEnv = () => 'shell'
+    io.bindDocument = async () => false
+    io.pickAndRead = async () => ({ path: '/review/b.md', content: 'other', mtime_ms: 2 })
+    await files.openFromShellOrDialog()
+    return [files.currentDiskPath(), editor.draftText()]
+  })
+  assert.deepEqual(result, ['/review/a.md', 'original'])
+})
+
+await verify('冷启动读取失败释放路径占位', async page => {
+  const result = await page.evaluate(async () => {
+    const { io, files, editor } = window.__it
+    const calls = []
+    io.detectEnv = () => 'shell'
+    io.takePendingOpen = async () => '/review/missing.md'
+    io.bindDocument = async (path, untitled) => { calls.push([path, untitled]); return true }
+    io.read = async () => { throw Error('missing') }
+    await files.openPending()
+    return [calls, editor.getSession().source]
+  })
+  assert.deepEqual(result, [[[null, false]], null])
+})
+
+await verify('换绑期间继续输入，恢复原绑定后才允许写盘', async page => {
+  const result = await page.evaluate(async () => {
+    const { io, files, editor, saveCalls } = window.__it
+    files.loadSession('/review/a.md', 'original', 1)
+    io.detectEnv = () => 'shell'
+    io.pickAndRead = async () => ({ path: '/review/b.md', content: 'other', mtime_ms: 2 })
+    const started = Promise.withResolvers()
+    const gate = Promise.withResolvers()
+    const calls = []
+    io.bindDocument = async path => {
+      calls.push(path)
+      started.resolve()
+      return gate.promise
+    }
+    const opening = files.openFromShellOrDialog()
+    await started.promise
+    editor.replaceInDocument('original', 'typed')
+    const saving = files.persistToDisk()
+    const before = saveCalls.length
+    gate.resolve(true)
+    await Promise.all([opening, saving])
+    return [before, calls, files.currentDiskPath(), editor.draftText(), saveCalls.map(c => c.path)]
+  })
+  assert.deepEqual(result, [0, ['/review/b.md', '/review/a.md'], '/review/a.md', 'typed', ['/review/a.md']])
+})
+
+await verify('切换和关闭后忽略旧文件的监听事件，当前文件只重载一次', async page => {
+  const result = await page.evaluate(async () => {
+    const { io, files, editor } = window.__it
+    io.detectEnv = () => 'shell'
+    let changed
+    io.onFileChanged = async handler => { changed = handler }
+    files.bindShellEvents()
+    const reads = []
+    io.read = async path => {
+      reads.push(path)
+      return { path, content: 'updated', mtime_ms: 2 }
+    }
+    for (const path of ['/review/a.md', '/review/b.md']) {
+      io.pickAndRead = async () => ({ path, content: 'disk', mtime_ms: 1 })
+      await files.openFromShellOrDialog()
+    }
+    await changed({ path: '/review/a.md', mtime_ms: 2 })
+    await changed({ path: '/review/b.md', mtime_ms: 2 })
+    await changed({ path: '/review/b.md', mtime_ms: 2 })
+    const text = editor.draftText()
+    await files.closeFile()
+    await changed({ path: '/review/b.md', mtime_ms: 3 })
+    return [reads, text, editor.getSession().source]
+  })
+  assert.deepEqual(result, [['/review/b.md'], 'updated', null])
+})
+
+await verify('另存为目标已在别窗打开，保留原文档、未保存内容和草稿', async page => {
+  const result = await page.evaluate(async () => {
+    const { io, files, editor } = window.__it
+    const { t } = await import('/src/i18n.ts')
+    const { rememberRecovery, readRecovery } = await import('/src/recovery.ts')
+    const path = '/review/first.md'
+    files.loadSession(path, 'before', 1)
+    editor.replaceInDocument('before', 'edited')
+    await rememberRecovery(path, 'edited')
+    io.detectEnv = () => 'shell'
+    io.pickSavePath = async () => '/review/occupied.md'
+    io.save = async () => { throw 'document_in_use' }
+    const saved = await files.saveAsFlow()
+    return [
+      saved, files.currentDiskPath(), editor.draftText(), editor.getSession().dirty,
+      (await readRecovery(path))?.content, document.querySelector('#lector-toast')?.textContent === t('saveTargetInUse'),
+    ]
+  })
+  assert.deepEqual(result, [false, '/review/first.md', 'edited', true, 'edited', true])
+})
+
+await verify('并发打开按顺序换绑，迟到的旧回执不能覆盖新文件', async page => {
+  const result = await page.evaluate(async () => {
+    const { io, files, editor } = window.__it
+    io.detectEnv = () => 'shell'
+    let open
+    io.onOpen = async handler => { open = handler }
+    files.bindShellEvents()
+    io.read = async path => ({ path, content: path, mtime_ms: 1 })
+    const started = Promise.withResolvers()
+    const gate = Promise.withResolvers()
+    const calls = []
+    io.bindDocument = async path => {
+      calls.push(path)
+      started.resolve()
+      return gate.promise
+    }
+    const first = open({ path: '/review/slow.md' })
+    await started.promise
+    const second = open({ path: '/review/last.md' })
+    await Promise.resolve()
+    const waiting = calls.length
+    gate.resolve(true)
+    await Promise.all([first, second])
+    return [waiting, calls.at(-1), files.currentDiskPath(), editor.draftText()]
+  })
+  assert.deepEqual(result, [1, '/review/last.md', '/review/last.md', '/review/last.md'])
+})
+
 await browser.close()

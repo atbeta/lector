@@ -1,36 +1,12 @@
-use std::{
-  borrow::Cow,
-  collections::HashSet,
-  path::{Path, PathBuf},
-  sync::Mutex,
-};
+use std::{borrow::Cow, path::Path};
 
 use tauri::http::{response::Builder, Request, Response};
-
-/// 已打开文档的 baseDir，协议只放行这些目录内的文件（防穿越铁律）。
-#[derive(Default)]
-pub struct AllowedDirs(pub Mutex<HashSet<PathBuf>>);
-
-/// 关窗后按仍打开的文档重建白名单。
-pub fn reset_dirs(allowed: &AllowedDirs) {
-  crate::lock(&allowed.0).clear();
-}
-
-/// 幂等放行一个 baseDir（打开文档时调用）。
-pub fn allow_dir(allowed: &AllowedDirs, file_path: &str) {
-  let parent = PathBuf::from(file_path)
-    .parent()
-    .map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()));
-  if let Some(dir) = parent {
-    crate::lock(&allowed.0).insert(dir);
-  }
-}
 
 /// URL 形式：Windows 是 `http://lector-file.localhost/<encodeURIComponent(绝对路径)>`
 /// （WebView2 只拦截 `http://<scheme>.localhost`），其余平台是
 /// `lector-file://localhost/<encodeURIComponent(绝对路径)>`。web 端用
 /// `convertFileSrc` 拼，relative 已由 editor sanitizeRelative 过滤；壳端再独立校验一次。
-pub fn handle(allowed: &AllowedDirs, request: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
+pub fn handle(allowed: Option<&Path>, request: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
   let decoded = percent_decode(request.uri().path());
 
   if decoded.split('/').any(|seg| seg == "..") {
@@ -42,11 +18,7 @@ pub fn handle(allowed: &AllowedDirs, request: Request<Vec<u8>>) -> Response<Cow<
     return err(Response::builder().status(403), Cow::Borrowed(b"relative denied"));
   }
   let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-  let ok = {
-    let set = crate::lock(&allowed.0);
-    set.iter().any(|dir| canon.starts_with(dir))
-  };
-  if !ok {
+  if !allowed.is_some_and(|dir| canon.starts_with(dir)) {
     return err(Response::builder().status(403), Cow::Borrowed(b"outside base dir"));
   }
   if canon
@@ -136,7 +108,7 @@ fn normalize_windows_path(p: String) -> String {
 
 #[cfg(test)]
 mod tests {
-  use super::{handle, normalize_windows_path, AllowedDirs};
+  use super::{handle, normalize_windows_path};
   use tauri::http::Request;
 
   #[cfg(windows)]
@@ -164,19 +136,15 @@ mod tests {
     let inside = base.join("images").join("a.png");
     std::fs::write(&inside, b"PNGDATA").unwrap();
 
-    let allowed = AllowedDirs::default();
-    allowed
-      .0
-      .lock()
-      .unwrap()
-      .insert(base.canonicalize().unwrap());
-
+    let allowed = base.canonicalize().unwrap();
     let ok_uri = format!(
       "http://lector-file.localhost/{}",
       encode_uri_component(&inside.to_string_lossy())
     );
+    let denied = Request::builder().uri(ok_uri.clone()).body(Vec::new()).unwrap();
+    assert_eq!(handle(None, denied).status(), 403);
     let req = Request::builder().uri(ok_uri).body(Vec::new()).unwrap();
-    assert_eq!(handle(&allowed, req).status(), 200);
+    assert_eq!(handle(Some(&allowed), req).status(), 200);
 
     let outside = std::env::temp_dir().join(format!("lector-proto-out-{}.png", std::process::id()));
     std::fs::write(&outside, b"X").unwrap();
@@ -185,10 +153,41 @@ mod tests {
       encode_uri_component(&outside.to_string_lossy())
     );
     let req2 = Request::builder().uri(bad_uri).body(Vec::new()).unwrap();
-    assert_eq!(handle(&allowed, req2).status(), 403);
+    assert_eq!(handle(Some(&allowed), req2).status(), 403);
 
     let _ = std::fs::remove_dir_all(&base);
     let _ = std::fs::remove_file(&outside);
+  }
+
+  #[test]
+  fn image_access_follows_the_requesting_window() {
+    let registry = crate::io::WindowRegistry::<()>::default();
+    let root = crate::io::fs::tdir("image-access");
+    let a = root.join("a");
+    let b = root.join("b");
+    std::fs::create_dir(&a).unwrap();
+    std::fs::create_dir(&b).unwrap();
+    let image = a.join("image.png");
+    std::fs::write(&image, b"png").unwrap();
+    let uri = format!("http://lector-file.localhost/{}", encode_uri_component(&image.to_string_lossy()));
+    let status = |label| {
+      let request = Request::builder().uri(&uri).body(Vec::new()).unwrap();
+      handle(registry.directory(label).as_deref(), request).status()
+    };
+    let first = a.canonicalize().unwrap().join("first.md");
+    let second = b.canonicalize().unwrap().join("second.md");
+    registry.reserve("main", first.clone(), "first.md").unwrap();
+    assert_eq!(status("main"), 403);
+    registry.bind("main", first, "first.md", || None).unwrap();
+    registry.bind("other", second.clone(), "second.md", || None).unwrap();
+    assert_eq!(status("main"), 200);
+    assert_eq!(status("other"), 403);
+    registry.unbind("other", false);
+    registry.bind("main", second, "second.md", || None).unwrap();
+    assert_eq!(status("main"), 403);
+    registry.unbind("main", false);
+    assert_eq!(status("main"), 403);
+    let _ = std::fs::remove_dir_all(root);
   }
 
   /// 与 JS 的 encodeURIComponent 同语义，够本测试用。

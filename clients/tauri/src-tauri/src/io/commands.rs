@@ -5,13 +5,13 @@ use tauri::{AppHandle, Manager};
 
 use super::{
   fs::{
-    atomic_write, canonical, decode_base64, file_mtime_ms, is_text_doc, resolve_link_target,
+    atomic_write, canonical, decode_base64, document_key, file_mtime_ms, is_text_doc, resolve_link_target,
     sanitize_image_name, sanitize_image_subdir, unique_path, MAX_IMAGE_BYTES,
   },
   watch::watch_file,
-  window::{open_path, rebuild_allowed_dirs, PendingOpens, WindowRegistry},
+  window::{focus_window, open_path},
+  WindowRegistry,
 };
-use crate::protocol;
 
 #[derive(Serialize)]
 pub struct ReadResult {
@@ -65,13 +65,9 @@ pub fn open_link(app: AppHandle, doc_path: String, href: String) -> Result<(), S
 }
 
 #[tauri::command]
-pub fn read_file(path: String, app: AppHandle) -> Result<ReadResult, String> {
+pub fn read_file(path: String) -> Result<ReadResult, String> {
   let p = std::path::Path::new(&path);
   let content = fs::read_to_string(p).map_err(|e| e.to_string())?;
-  // 读到文件就意味着"这份文档已经打开了"，顺手把它的目录放进协议白名单。
-  // 不能等 bind_document：前端拿到内容就渲染，图片请求可能早于 bind_document 到达，
-  // 那时白名单还没有这个目录 → 403 → 图片塌成 0 高（切一次档才恢复）。
-  protocol::allow_dir(&app.state::<protocol::AllowedDirs>(), &path);
   // mtime 与字节数来自同一次 metadata，不额外读盘
   let md = fs::metadata(p).ok();
   let mtime_ms = md
@@ -99,12 +95,51 @@ pub fn read_file_bytes(path: String) -> Result<Vec<u8>, String> {
 
 #[tauri::command]
 pub fn write_file(
+  window: tauri::Window,
+  app: AppHandle,
   path: String,
   content: String,
   mtime_ms: u64,
   force: Option<bool>,
 ) -> Result<WriteResult, String> {
-  let p = std::path::Path::new(&path);
+  let label = window.label();
+  let registry = app.state::<WindowRegistry>();
+  let changed = !registry.owns(label, &document_key(&path));
+  match write_document(&registry, label, &path, &content, mtime_ms, force, || {
+    watch_file(&app, label, &path)
+  }) {
+    Ok(result) => {
+      if result.ok && changed {
+        remember_document(&app, &path);
+      }
+      Ok(result)
+    }
+    Err(WriteError::Occupied(owner)) => {
+      focus_window(&app, &owner);
+      Err("document_in_use".into())
+    }
+    Err(WriteError::Io(err)) => Err(err.to_string()),
+  }
+}
+
+#[derive(Debug)]
+enum WriteError {
+  Occupied(String),
+  Io(std::io::Error),
+}
+
+/// 冲突、写入失败和强制覆盖都走同一条路径。只有写盘成功才换绑，写盘期间不持锁。
+fn write_document<W>(
+  registry: &WindowRegistry<W>,
+  label: &str,
+  path: &str,
+  content: &str,
+  mtime_ms: u64,
+  force: Option<bool>,
+  watch: impl FnOnce() -> Option<W>,
+) -> Result<WriteResult, WriteError> {
+  let _claim = registry.claim_write(label, document_key(path)).map_err(WriteError::Occupied)?;
+  let p = std::path::Path::new(path);
   // 目标不存在（另存为新文件）时无冲突可言，直接写。
   let exists = p.exists();
   let current = file_mtime_ms(p).unwrap_or(0);
@@ -115,7 +150,8 @@ pub fn write_file(
       current_mtime_ms: Some(current),
     });
   }
-  atomic_write(p, content.as_bytes()).map_err(|e| e.to_string())?;
+  atomic_write(p, content.as_bytes()).map_err(WriteError::Io)?;
+  registry.bind(label, document_key(path), path, watch).map_err(WriteError::Occupied)?;
   let after = file_mtime_ms(p).unwrap_or(current);
   Ok(WriteResult {
     ok: true,
@@ -245,12 +281,6 @@ pub fn reveal_in_folder(path: String) -> Result<(), String> {
   r.map(|_| ()).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-pub fn watch(path: String, app: AppHandle) -> Result<bool, String> {
-  watch_file(&app, &path);
-  Ok(true)
-}
-
 /// 读系统剪贴板（右键菜单里的「粘贴」用）。
 ///
 /// 为什么不让 web 层直接调 clipboard-manager 插件：这里只走自定义命令，
@@ -270,15 +300,13 @@ pub async fn read_clipboard(app: AppHandle) -> Result<String, String> {
 /// `source` 是三类之一：已打开文档目录内的绝对路径、http(s) 图床地址、
 /// `data:image/…;base64,…`。和 read_clipboard 一样必须是 async，剪贴板不能占主线程。
 #[tauri::command]
-pub async fn copy_image(app: AppHandle, source: String) -> Result<(), String> {
-  super::clipboard_image::copy_image(&app, &source).await
+pub async fn copy_image(window: tauri::Window, app: AppHandle, source: String) -> Result<(), String> {
+  super::clipboard_image::copy_image(&app, window.label(), &source).await
 }
 
 #[tauri::command]
 pub fn take_pending_open(window: tauri::Window, app: AppHandle) -> Option<String> {
-  let pending = app.state::<PendingOpens>();
-  let path = crate::lock(&pending.0).remove(window.label());
-  path
+  app.state::<WindowRegistry>().take_pending(window.label())
 }
 
 /// 读取设置 JSON（app 配置目录 lector-settings.json）。无则 None。
@@ -412,20 +440,29 @@ pub fn clear_recent(app: &AppHandle) {
 }
 
 #[tauri::command]
-pub fn bind_document(window: tauri::Window, app: AppHandle, path: String) -> Result<bool, String> {
-  let canon = canonical(&path).unwrap_or_else(|| PathBuf::from(&path));
-  let label = window.label().to_string();
-  {
-    let registry = app.state::<WindowRegistry>();
-    let mut map = crate::lock(&registry.0);
-    map.retain(|_, l| l != &label);
-    map.insert(canon, label);
+pub fn bind_document(
+  window: tauri::Window,
+  app: AppHandle,
+  path: Option<String>,
+  untitled: bool,
+) -> bool {
+  let registry = app.state::<WindowRegistry>();
+  let label = window.label();
+  let Some(path) = path else {
+    registry.unbind(label, untitled);
+    return true;
+  };
+  if let Err(owner) = registry.bind(label, document_key(&path), &path, || watch_file(&app, label, &path)) {
+    focus_window(&app, &owner);
+    return false;
   }
-  // 白名单按路径表重建，顺带收紧旧目录。
-  rebuild_allowed_dirs(&app);
-  push_recent(&app, &path);
-  let _ = crate::menu::create(&app);
-  Ok(true)
+  remember_document(&app, &path);
+  true
+}
+
+fn remember_document(app: &AppHandle, path: &str) {
+  push_recent(app, path);
+  let _ = crate::menu::create(app);
 }
 
 #[derive(Serialize)]
@@ -437,6 +474,7 @@ pub struct SaveImageResult {
 
 #[tauri::command]
 pub fn save_image(
+  window: tauri::Window,
   app: AppHandle,
   doc_path: String,
   filename: String,
@@ -445,9 +483,8 @@ pub fn save_image(
 ) -> Result<SaveImageResult, String> {
   let canon = canonical(&doc_path).ok_or_else(|| "document path not found".to_string())?;
   let registry = app.state::<WindowRegistry>();
-  let bound = crate::lock(&registry.0).contains_key(&canon);
-  if !bound {
-    return Err("document is not bound to this app".into());
+  if !registry.owns(window.label(), &canon) {
+    return Err("document is not bound to this window".into());
   }
   let name = sanitize_image_name(&filename).ok_or_else(|| "invalid image name".to_string())?;
   let parent = canon.parent().ok_or_else(|| "no parent dir".to_string())?;
@@ -713,6 +750,7 @@ mod tests {
 
   #[test]
   fn write_conflict_when_mtime_differs() {
+    let registry = WindowRegistry::<()>::default();
     let dir = tdir("conflict");
     let path = dir.join("a.md");
     atomic_write(&path, b"a").unwrap();
@@ -720,26 +758,64 @@ mod tests {
     assert!(real > 0, "mtime must be readable, otherwise the check is vacuous");
     // 用「一分钟前」而不是 real-1：有些文件系统 mtime 粒度是秒，减 1 毫秒可能
     // 落回同一个值，断言就变成随机的。
+    let old = dir.join("old.md");
+    registry.bind("main", old.clone(), "old.md", || Some(())).unwrap();
     let stale = real.saturating_sub(60_000);
-    let res = write_file(path.to_string_lossy().into(), "b".into(), stale, Some(false)).unwrap();
+    let raw = path.to_string_lossy();
+    let res = write_document(&registry, "main", &raw, "b", stale, Some(false), || Some(())).unwrap();
     assert_eq!(res.ok, false);
     assert_eq!(res.conflict, Some(true));
+    assert!(registry.owns("main", &old));
+    assert_eq!(registry.owner(&path.canonicalize().unwrap()), None);
     assert_eq!(fs::read_to_string(&path).unwrap(), "a");
-    let forced = write_file(path.to_string_lossy().into(), "b".into(), 0, Some(true)).unwrap();
+    let forced = write_document(&registry, "main", &raw, "b", 0, Some(true), || Some(())).unwrap();
     assert!(forced.ok);
+    assert!(registry.owns("main", &path.canonicalize().unwrap()));
+    assert_eq!(registry.owner(&old), None);
     assert_eq!(fs::read_to_string(&path).unwrap(), "b");
     let _ = fs::remove_dir_all(&dir);
   }
 
   #[test]
   fn write_new_file_without_conflict() {
+    let registry = WindowRegistry::<()>::default();
     let dir = tdir("newfile");
     let path = dir.join("brand-new.md");
-    let res = write_file(path.to_string_lossy().into(), "hi".into(), 0, Some(false)).unwrap();
+    let raw = path.to_string_lossy();
+    let key = document_key(&raw);
+    registry.unbind("main", true);
+    let res = write_document(&registry, "main", &raw, "hi", 0, Some(false), || Some(())).unwrap();
     assert!(res.ok);
     assert_eq!(fs::read_to_string(&path).unwrap(), "hi");
+    assert_eq!(key, path.canonicalize().unwrap());
+    assert!(registry.owns("main", &key));
     assert!(tmp_leftovers(&dir).is_empty());
     let _ = fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn failed_save_as_preserves_binding_and_never_overwrites_another_window() {
+    let dir = tdir("save-as-binding");
+    let registry = WindowRegistry::<()>::default();
+    let old = dir.join("old.md");
+    let target = dir.join("other.md");
+    fs::write(&target, "original").unwrap();
+    let key = target.canonicalize().unwrap();
+    registry.bind("main", old.clone(), "old.md", || Some(())).unwrap();
+    registry.bind("other", key.clone(), "other.md", || Some(())).unwrap();
+    let save = |p: &std::path::Path| {
+      write_document(&registry, "main", &p.to_string_lossy(), "new", 0, Some(true), || {
+        panic!("写失败不应换绑")
+      })
+    };
+    assert!(matches!(save(&target), Err(WriteError::Occupied(label)) if label == "other"));
+    assert_eq!(fs::read_to_string(&target).unwrap(), "original");
+    assert!(registry.owns("other", &key));
+    let missing = dir.join("missing").join("x.md");
+    assert!(matches!(save(&missing), Err(WriteError::Io(_))));
+    assert_eq!(registry.owner(&missing), None);
+    assert!(registry.owns("main", &old));
+    let _ = fs::remove_dir_all(dir);
   }
 
   #[test]
