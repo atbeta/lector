@@ -2,6 +2,16 @@
 
 IR 视图：未聚焦块自绘预览 DOM，聚焦块挂裸 CodeMirror 6 编该块源码。可用 Vite 单独打开验证手感（`input type=file` 打开本地 md + 下载保存），不依赖壳。
 
+## 编辑器与文件操作
+
+- `documentEditor.ts` 管理正文、聚焦和撤销。块档、源码档和大文件档的正文读写统一走 `DocumentSurface`。
+- `documentFile.ts` 提供 `editor.file`。文件层通过 `state()` 读取值快照，通过 `captureSave()` 获取已还原 BOM 和行尾的内容。写盘成功后调用同一快照的 `commit()`，让编辑器更新基线。返回 `dirty` 表示还有未保存的后续编辑，`stale` 表示回执已失效。
+- `fileController.ts` 协调打开、重载、离开确认和窗口绑定。`documentSave.ts` 串行写盘，`recoveryController.ts` 通过 `captureDraft()` 获取草稿，`fileView.ts` 更新窗口标题、空态和外部修改提示。
+
+等待异步结果时，先用 `sameBaseline` 检查会话和磁盘基线。即使路径和时间戳相同，重开或保存也会使旧读取失效。替换正文前再检查正文修订号，或直接用 `sameFileVersion` 检查三者。用户选择保留本地改动时，只有磁盘基线变化，仍要保留待写入的草稿。
+
+在仓库根目录执行 `bun test packages/editor/test/documentFile.test.ts` 验证接口契约，执行 `bun run verify:ui -- --strict --session-only` 验证真实编辑器和草稿流程。
+
 ## 视图模式（三档，名字已锁定）
 
 顶栏右侧的分段控件，三档常驻、当前档常亮：**阅读 / 编辑 / 源码**（`html[data-mode]`）。
@@ -10,7 +20,7 @@ IR 视图：未聚焦块自绘预览 DOM，聚焦块挂裸 CodeMirror 6 编该�
 |---|---|---|
 | 阅读 | `read` | 纯预览，点块不进编辑。默认档 |
 | 编辑 | `edit` | 预览 + 点块就地改源码 |
-| 源码 | `source` | 整篇等宽源码，点块进该块的源码编辑 |
+| 源码 | `source` | 整篇源码在同一个 CodeMirror 实例中编辑 |
 
 三条约束：
 
@@ -44,7 +54,7 @@ IR 视图：未聚焦块自绘预览 DOM，聚焦块挂裸 CodeMirror 6 编该�
 
 ## 红线
 
-- 禁止整页 CM 装饰；CM 实例只编焦点块，禁 `Decoration.replace` widget
+- 块档的 CM 实例只编焦点块。源码档和大文件档用整篇裸 CM。禁止整页预览装饰和 `Decoration.replace` widget
 - 预览不执行 md 内 HTML/script；HTML 块显示为源码
 - 用户文案 i18n（zh-CN + en）从第一天做
 - 快捷键提示走 `keys.ts` 的 `mod()` / `modShift()`（mac 出 ⌘，Windows 出 Ctrl+），

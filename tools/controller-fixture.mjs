@@ -37,8 +37,6 @@ export async function mountControllers() {
     forceSourceMode: () => {
       viewMode = 'source'
     },
-    setDocumentTitle: () => {},
-    setDocPresent: () => {},
     beforeDirty: () => {},
     onDirty: () => {}, // 仅外框刷新，真实草稿订阅由文件控制器装配
     resetOutline: () => {},
@@ -47,12 +45,16 @@ export async function mountControllers() {
     scheduleRecordPosition: () => {},
   })
   const files = createFileController({
-    editor,
-    chrome: { elements: { contentEl, fileNameEl }, setDocPresent: () => {}, renderStatus: () => {} },
+    doc: editor.file,
+    chrome: {
+      elements: { contentEl, fileNameEl },
+      setDocPresent: present => { fileNameEl.dataset.present = String(present) },
+      setDocumentTitle: path => { fileNameEl.textContent = path },
+    },
     io,
   })
   window.__it = {
-    editor, files, contentEl, saveCalls, saveQueue, io,
+    editor, files, contentEl, fileNameEl, saveCalls, saveQueue, io,
     getViewMode: () => viewMode,
     setMode: async mode => {
       viewMode = mode

@@ -1,34 +1,30 @@
-import { applyEncoding } from '@lector/core'
 import { getSettings } from './settings.ts'
 import { readRecovery, rememberRecovery, forgetRecovery, type Recovery } from './recovery.ts'
 import { showToast } from './feedback.ts'
 import { t } from './i18n.ts'
-import { documentVersion, sameVersion } from './documentSession.ts'
-import type { DocumentEditor } from './documentEditor.ts'
+import { sameFileVersion, type FileDocument, type FileState } from './documentFile.ts'
 import { isAbsolutePath } from './paths.ts'
 
-type RecoveryDeps = Pick<DocumentEditor, 'getSession' | 'isLarge' | 'restoreDraft' | 'draftText' | 'onContentChange'>
+type RecoveryDeps = Pick<FileDocument, 'state' | 'restoreDraft' | 'captureDraft' | 'onContentChange'>
 
 /** 每个窗口一份草稿控制器。只处理有磁盘身份的文档，使用与写盘相同的编码。 */
 export function createRecoveryController({
-  getSession, isLarge, restoreDraft, draftText, onContentChange,
+  state, restoreDraft, captureDraft, onContentChange,
 }: RecoveryDeps) {
   let pendingRecovery: Recovery | null = null
   let recoveryBar: HTMLElement | null = null
   let recoveryTimer: number | null = null
 
   /** 输入停下来再记草稿：每敲一个字都写 IndexedDB，长文档会肉眼可见地卡。 */
-  function scheduleRecoveryWrite(): void {
-    if (recoveryTimer !== null) window.clearTimeout(recoveryTimer)
-    const version = documentVersion(getSession())
+  function scheduleRecoveryWrite(version: FileState): void {
     recoveryTimer = window.setTimeout(() => {
       recoveryTimer = null
-      if (!sameVersion(version, getSession()) || !getSettings().recoverUnsaved) return
-      const src = getSession().source
-      // 大文件不写草稿，避免每次停顿都序列化几十 MB 的正文。
-      if (isLarge()) return
-      if (!getSession().dirty || !src || !isAbsolutePath(src.path)) return
-      rememberRecovery(src.path, applyEncoding(src, draftText()))
+      // “保留我的改动”会更新磁盘时间戳，正文未变，仍应写入等待中的草稿。
+      const now = state()
+      if (now.sessionId !== version.sessionId || now.revision !== version.revision || now.path !== version.path) return
+      if (!now.path || !now.dirty || !getSettings().recoverUnsaved) return
+      const content = captureDraft()
+      if (content !== null) void rememberRecovery(now.path, content)
     }, 1200)
   }
 
@@ -81,16 +77,16 @@ export function createRecoveryController({
   }
 
   function discard(path: string): void {
-    if (path === getSession().source?.path) reset()
+    if (path === state().path) reset()
     if (isAbsolutePath(path)) void forgetRecovery(path)
   }
 
   function inspect(path: string, raw: string): void {
-    if (!getSettings().recoverUnsaved || !isAbsolutePath(path) || isLarge()) return
+    const version = state()
+    if (!getSettings().recoverUnsaved || !isAbsolutePath(path) || !version.canRecover) return
     const ticket = ++inspection
-    const version = documentVersion(getSession())
     void readRecovery(path).then((rec) => {
-      if (!rec || ticket !== inspection || !sameVersion(version, getSession())) return
+      if (!rec || ticket !== inspection || !sameFileVersion(version, state())) return
       if (rec.content === raw) {
         discard(path)
         return
@@ -103,10 +99,10 @@ export function createRecoveryController({
   /** 只有正文编辑和成功写盘能更新草稿。加载、切档、解析结束都不能删除待恢复记录。 */
   function syncDirty(): void {
     reset()
-    const { dirty, source } = getSession()
-    if (!source || !isAbsolutePath(source.path) || isLarge()) return
-    if (dirty) scheduleRecoveryWrite()
-    else void forgetRecovery(source.path)
+    const version = state()
+    if (!version.canRecover || !version.path || !isAbsolutePath(version.path)) return
+    if (version.dirty) scheduleRecoveryWrite(version)
+    else void forgetRecovery(version.path)
   }
 
   const unsubscribe = onContentChange(syncDirty)

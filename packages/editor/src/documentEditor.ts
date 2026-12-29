@@ -38,10 +38,11 @@ import { previewSettings } from './previewSettings.ts'
 import { mdastForEditedBlock, mdastNeedsReparse, parsedSource } from './mdastSync.ts'
 import { scrollAnchorDelta, shouldAdjustScrollAnchor } from './scrollAnchor.ts'
 import { tableScrollsInColumn } from './wideTable.ts'
+import { createFileDocument, type FileDocument } from './documentFile.ts'
 import { sessionIsDirty } from './sessionDirty.ts'
 import { t } from './i18n.ts'
 import {
-  acceptSave, createDocumentSession, documentVersion, rebaseBlocks, resetSession, sameVersion,
+  createDocumentSession, documentVersion, rebaseBlocks, resetSession, sameVersion,
   type DocumentSession, type SaveSnapshot,
 } from './documentSession.ts'
 import { type CaretIntent, placeCaret, caretX, atVisualVerticalEdge, atHorizontalEdge } from './caretNavigation.ts'
@@ -58,8 +59,6 @@ interface DocumentEditorDeps {
   getViewMode(): ViewMode
   setViewMode(mode: ViewMode): void
   forceSourceMode(): void
-  setDocumentTitle(path: string): void
-  setDocPresent(present: boolean): void
   beforeDirty(): void
   onDirty(): void
   resetOutline(): void
@@ -77,24 +76,13 @@ export interface DocumentEditor {
   getLargeInfo(): { bytes: number; totalLines: number; words: number | null }
   activeScroller(): HTMLElement | null
   getBlockElement(id: string): HTMLElement | undefined
-  loadSession(path: string, raw: string, mtimeMs?: number, byteLen?: number): void
+  readonly file: FileDocument
   render(): Promise<void>
   updatePreviewSettings(settings: PreviewSettings): void
   focusBlock(id: string, intent?: CaretIntent): void
   defocus(): void
   finalizeFocused(): void
-  /** 只有正文变更或成功写盘时才通知，刷新 UI、切档和打开文档均不触发。 */
-  onContentChange(listener: () => void): () => void
-  restoreDraft(raw: string): boolean
   allRawText(): string
-  getNormalizedText(): string
-  /** 恢复草稿要记的正文。与「保存会写什么」同源。 */
-  draftText(): string
-  captureSave(): SaveSnapshot
-  markSaved(snapshot: SaveSnapshot, path: string, mtimeMs: number | undefined): boolean
-  setSaving(on: boolean): void
-  resetDocument(): void
-  acceptDiskMtime(mtimeMs: number): void
   insertImageMarkdownAtCaret(md: string): void
   replaceInDocument(find: string, replacement: string): boolean
   openFind(): void
@@ -113,8 +101,6 @@ export function createDocumentEditor({
   getViewMode,
   setViewMode,
   forceSourceMode,
-  setDocumentTitle,
-  setDocPresent,
   beforeDirty,
   onDirty,
   resetOutline,
@@ -805,15 +791,8 @@ export function createDocumentEditor({
       }
     }
     modeSessionStart = text
-    setDocumentTitle(path)
     contentEl.innerHTML = ''
     contentEl.scrollTop = 0
-    // 有文档了就把「纸页」表面还回来（空态撤掉的纸面底色与描边，见 loadState.ts）
-    document.documentElement.classList.remove('is-empty')
-    // 冷启动带 argv / 点打开的加载态也要收掉，否则 html.is-loading 会一直挂着
-    // （模式开关等按加载态隐藏的东西会永远不出现）
-    document.documentElement.classList.remove('is-loading')
-
     if (large.isActive()) {
       activateLargeMode()
     } else {
@@ -827,7 +806,6 @@ export function createDocumentEditor({
         pumpParser(opened.parser, parseGeneration)
       }
     }
-    setDocPresent(true)
   }
 
   /** 大文件档：整篇裸 CM，锁在源码档，块渲染全部绕开。 */
@@ -1588,10 +1566,6 @@ export function createDocumentEditor({
     return surf
   }
 
-  function getNormalizedText(): string {
-    return prepareSave().saveText()
-  }
-
   function captureSave(): SaveSnapshot {
     return prepareSave().captureSave(documentVersion(session))
   }
@@ -1609,12 +1583,9 @@ export function createDocumentEditor({
     return surface().restoreWhole(text)
   }
 
-  function markSaved(snapshot: SaveSnapshot, path: string, mtimeMs: number | undefined): boolean {
-    const previous = session.source?.path
-    if (!acceptSave(session, snapshot, path, mtimeMs)) return false
-    if (previous !== path) {
-      setCurrentMdPath(path)
-      setDocumentTitle(path)
+  function onSaved(snapshot: SaveSnapshot, pathChanged: boolean): void {
+    if (pathChanged) {
+      setCurrentMdPath(session.source?.path ?? null)
       // 相对图片以新路径为准，正在输入的 CM 不重挂。
       lastPaint.clear()
     }
@@ -1633,12 +1604,6 @@ export function createDocumentEditor({
       render()
     }
     refreshDirty('save')
-    return !session.dirty
-  }
-
-  function setSaving(on: boolean): void {
-    session.saving = on
-    onDirty()
   }
 
   function resetDocument(): void {
@@ -1686,10 +1651,6 @@ export function createDocumentEditor({
     document.documentElement.classList.remove('large-file')
   }
 
-  function acceptDiskMtime(mtimeMs: number): void {
-    if (session.source) session.source = { ...session.source, mtimeMs }
-  }
-
   function getSession(): DocumentSession {
     return session
   }
@@ -1717,22 +1678,17 @@ export function createDocumentEditor({
     getLargeInfo,
     activeScroller,
     getBlockElement,
-    loadSession,
+    file: createFileDocument({
+      session, loadSession, resetDocument, captureSave, onSaved, draftText, restoreDraft, onContentChange,
+      canRecover: () => !isLarge(),
+      onStatus: () => onStatus?.(),
+    }),
     render,
     updatePreviewSettings,
     focusBlock,
     defocus,
     finalizeFocused,
-    onContentChange,
-    restoreDraft,
     allRawText,
-    getNormalizedText,
-    draftText,
-    captureSave,
-    markSaved,
-    setSaving,
-    resetDocument,
-    acceptDiskMtime,
     insertImageMarkdownAtCaret,
     replaceInDocument,
     openFind,

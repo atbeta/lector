@@ -39,7 +39,7 @@ await verify('恢复草稿保留磁盘基线，切档再存盘', async page => {
     const { editor, files, setMode, saveCalls } = window.__it
     await setMode('source')
     const session = editor.getSession()
-    const before = [session.source.text, editor.draftText(), session.dirty]
+    const before = [session.source.text, editor.allRawText(), session.dirty]
     await files.persistToDisk()
     return [before, saveCalls[0]?.text, session.dirty, await readRecovery(session.source.path)]
   })
@@ -61,7 +61,7 @@ for (const mode of ['blocks', 'source', 'large']) {
       gate.resolve({ ok: true, current_mtime_ms: 2 })
       const safeToClose = await pending
       const s = editor.getSession()
-      const before = [s.source.text, editor.draftText(), s.dirty, safeToClose]
+      const before = [s.source.text, editor.allRawText(), s.dirty, safeToClose]
       await files.persistToDisk()
       return [before, saveCalls.map(c => [c.text, c.mtimeMs]), s.dirty]
     }, mode)
@@ -80,7 +80,7 @@ await verify('重载等待期间的输入不能被覆盖', async page => {
     editor.replaceInDocument('disk', 'typed')
     gate.resolve({ path, content: 'external', mtime_ms: 2 })
     await pending
-    return [editor.draftText(), editor.getSession().dirty, editor.getSession().source.mtimeMs]
+    return [editor.allRawText(), editor.getSession().dirty, editor.getSession().source.mtimeMs]
   })
   assert.deepEqual(result, ['typed', true, 1])
 })
@@ -116,7 +116,7 @@ await verify('连续保存串行取最新正文，等待时允许切档', async 
     const results = await Promise.all([first, second])
     await setMode('read')
     const s = editor.getSession()
-    return [count, results, saveCalls.map(c => [c.text, c.mtimeMs]), editor.draftText(), s.dirty, s.saving]
+    return [count, results, saveCalls.map(c => [c.text, c.mtimeMs]), editor.allRawText(), s.dirty, s.saving]
   })
   assert.deepEqual(result, [1, [false, true], [['b', 1], ['c', 5]], 'c', false, false])
 })
@@ -141,7 +141,7 @@ await verify('同一路径重开，旧的读写回执和排队任务均失效', 
     await reload
     const s = editor.getSession()
     return [await old, await queued, saveCalls.length, s.source.text, s.source.mtimeMs,
-      editor.draftText(), s.dirty, s.savedAt]
+      editor.allRawText(), s.dirty, s.savedAt]
   })
   assert.deepEqual(result, [false, false, 1, 'new', 3, 'current', true, null])
 })
@@ -165,7 +165,7 @@ await verify('另存为成功后才换路径，保留新编辑和原始编码', 
     editor.replaceInDocument('one', 'two')
     gate.resolve({ ok: true, current_mtime_ms: 8 })
     await pending
-    const saved = [s.source.path, editor.draftText(), s.dirty]
+    const saved = [s.source.path, editor.allRawText(), s.dirty]
     await files.persistToDisk()
     return [failed, saved, saveCalls.at(-1).text, saveCalls.at(-1).mtimeMs]
   })
@@ -195,7 +195,7 @@ for (const action of ['closeFile', 'newDocument', 'onCloseRequest']) {
       editor.replaceInDocument('v1', 'v2')
       gate.resolve({ ok: true, current_mtime_ms: 2 })
       const decision = await leaving
-      return [editor.getSession().source?.path, editor.draftText(), editor.getSession().dirty, decision]
+      return [editor.getSession().source?.path, editor.allRawText(), editor.getSession().dirty, decision]
     })
     assert.deepEqual(result, ['/review/keep.md', 'v2', true, action === 'onCloseRequest' ? 'stay' : undefined])
   })
@@ -231,7 +231,7 @@ await verify('长文档保存后继续分片，尾部始终与首次读取的偏
     while (pending()?.kind === 'pending' && pending().start === start && performance.now() < end) {
       await new Promise(resolve => setTimeout(resolve, 10))
     }
-    return [pending()?.start !== start, saveCalls[0]?.text === expected, editor.draftText() === expected,
+    return [pending()?.start !== start, saveCalls[0]?.text === expected, editor.allRawText() === expected,
       revision === editor.getSession().revision, editor.getSession().dirty]
   })
   assert.deepEqual(result, [true, true, true, true, false])
@@ -250,7 +250,7 @@ await verify('过期的草稿恢复按钮不能覆盖新输入，主动放弃会
     const restore = document.querySelector('.recover-bar .btn-primary')
     editor.replaceInDocument('disk', 'edited')
     restore.click()
-    const text = editor.draftText()
+    const text = editor.allRawText()
     files.loadSession('/review/abandon.md', 'disk', 2)
     return text
   })
@@ -278,7 +278,7 @@ await verify('冷启动读盘晚于新建，不能替换已经输入的正文', 
     editor.insertImageMarkdownAtCaret('typed')
     gate.resolve({ path: '/review/launch.md', content: 'late', mtime_ms: 2 })
     await pending
-    return [editor.draftText().trim(), editor.getSession().dirty]
+    return [editor.allRawText().trim(), editor.getSession().dirty]
   })
   assert.deepEqual(result, ['typed', true])
 })
@@ -353,7 +353,7 @@ await verify('其他窗口已持有目标文件时保留当前会话', async pag
     io.bindDocument = async () => false
     io.pickAndRead = async () => ({ path: '/review/b.md', content: 'other', mtime_ms: 2 })
     await files.openFromShellOrDialog()
-    return [files.currentDiskPath(), editor.draftText()]
+    return [files.currentDiskPath(), editor.allRawText()]
   })
   assert.deepEqual(result, ['/review/a.md', 'original'])
 })
@@ -393,7 +393,7 @@ await verify('换绑期间继续输入，恢复原绑定后才允许写盘', asy
     const before = saveCalls.length
     gate.resolve(true)
     await Promise.all([opening, saving])
-    return [before, calls, files.currentDiskPath(), editor.draftText(), saveCalls.map(c => c.path)]
+    return [before, calls, files.currentDiskPath(), editor.allRawText(), saveCalls.map(c => c.path)]
   })
   assert.deepEqual(result, [0, ['/review/b.md', '/review/a.md'], '/review/a.md', 'typed', ['/review/a.md']])
 })
@@ -417,7 +417,7 @@ await verify('切换和关闭后忽略旧文件的监听事件，当前文件只
     await changed({ path: '/review/a.md', mtime_ms: 2 })
     await changed({ path: '/review/b.md', mtime_ms: 2 })
     await changed({ path: '/review/b.md', mtime_ms: 2 })
-    const text = editor.draftText()
+    const text = editor.allRawText()
     await files.closeFile()
     await changed({ path: '/review/b.md', mtime_ms: 3 })
     return [reads, text, editor.getSession().source]
@@ -439,7 +439,7 @@ await verify('另存为目标已在别窗打开，保留原文档、未保存内
     io.save = async () => { throw 'document_in_use' }
     const saved = await files.saveAsFlow()
     return [
-      saved, files.currentDiskPath(), editor.draftText(), editor.getSession().dirty,
+      saved, files.currentDiskPath(), editor.allRawText(), editor.getSession().dirty,
       (await readRecovery(path))?.content, document.querySelector('#lector-toast')?.textContent === t('saveTargetInUse'),
     ]
   })
@@ -469,9 +469,123 @@ await verify('并发打开按顺序换绑，迟到的旧回执不能覆盖新文
     const waiting = calls.length
     gate.resolve(true)
     await Promise.all([first, second])
-    return [waiting, calls.at(-1), files.currentDiskPath(), editor.draftText()]
+    return [waiting, calls.at(-1), files.currentDiskPath(), editor.allRawText()]
   })
   assert.deepEqual(result, [1, '/review/last.md', '/review/last.md', '/review/last.md'])
+})
+
+await verify('启动标题只用于加载，另存为与关闭同步更新窗口并通知一次', async page => {
+  const result = await page.evaluate(async () => {
+    const { files, io, fileNameEl } = window.__it
+    window.__lectorTitle = 'boot.md'
+    const events = []
+    window.addEventListener('lector:doc-changed', () => {
+      events.push([files.currentDiskPath(), fileNameEl.textContent, fileNameEl.dataset.present])
+    })
+    io.detectEnv = () => 'shell'
+    io.takePendingOpen = async () => '/review/boot.md'
+    io.read = async path => ({ path, content: 'body', mtime_ms: 1 })
+    await files.openPending()
+    io.pickSavePath = async () => '/review/next.md'
+    await files.saveAsFlow()
+    await files.persistToDisk(true)
+    await files.closeFile()
+    return [events, document.title, document.documentElement.classList.contains('is-loading')]
+  })
+  assert.deepEqual(result, [[
+    ['/review/boot.md', '/review/boot.md', 'true'],
+    ['/review/next.md', '/review/next.md', 'true'],
+    [null, 'Lector', 'false'],
+  ], 'Lector', false])
+})
+
+await verify('旧的外部修改提示不能把时间戳写进下一份文档', async page => {
+  const result = await page.evaluate(async () => {
+    const { files, editor, io, saveCalls } = window.__it
+    io.detectEnv = () => 'shell'
+    let changed
+    io.onFileChanged = async handler => { changed = handler }
+    files.bindShellEvents()
+    files.loadSession('/review/first.md', 'disk', 1)
+    editor.replaceInDocument('disk', 'edited')
+    await changed({ path: '/review/first.md', mtime_ms: 42 })
+    const oldKeep = document.querySelector('.recover-bar .btn:not(.btn-primary)')
+    files.loadSession('/review/second.md', 'new', 5)
+    oldKeep.click()
+    editor.replaceInDocument('new', 'changed')
+    await files.persistToDisk()
+    return [saveCalls[0]?.path, saveCalls[0]?.mtimeMs]
+  })
+  assert.deepEqual(result, ['/review/second.md', 5])
+})
+
+await verify('同路径、同时间戳保存也使等待中的磁盘重载失效', async page => {
+  const result = await page.evaluate(async () => {
+    const { files, editor, io, saveQueue } = window.__it
+    const path = '/review/reload-baseline.md'
+    files.loadSession(path, 'current', 1)
+    const gate = Promise.withResolvers()
+    io.read = () => gate.promise
+    const pending = files.reloadFromDisk()
+    saveQueue.push({ ok: true, current_mtime_ms: 1 })
+    await files.persistToDisk(true)
+    gate.resolve({ path, content: 'stale', mtime_ms: 1 })
+    await pending
+    return [editor.allRawText(), editor.getSession().savedAt !== null]
+  })
+  assert.deepEqual(result, ['current', true])
+})
+
+await verify('保留本地改动使用最新外部时间戳，等待中的草稿仍按磁盘编码落库', async page => {
+  const path = '/review/keep-draft.md'
+  await page.evaluate(async path => {
+    const { files, editor, io } = window.__it
+    io.detectEnv = () => 'shell'
+    let changed
+    io.onFileChanged = async handler => { changed = handler }
+    files.bindShellEvents()
+    files.loadSession(path, '\uFEFFdisk\r\n', 1)
+    editor.replaceInDocument('disk', 'typed')
+    for (const mtime_ms of [2, 4, 3]) await changed({ path, mtime_ms })
+    document.querySelector('.recover-bar .btn:not(.btn-primary)').click()
+  }, path)
+  await page.waitForFunction(async path => {
+    const { readRecovery } = await import('/src/recovery.ts')
+    return (await readRecovery(path))?.content === '\uFEFFtyped\r\n'
+  }, path, { timeout: 5000, polling: 100 })
+  const result = await page.evaluate(async () => {
+    const { files, saveCalls } = window.__it
+    await files.persistToDisk()
+    return [saveCalls[0].text, saveCalls[0].mtimeMs]
+  })
+  assert.deepEqual(result, ['\uFEFFtyped\r\n', 4])
+})
+
+await verify('块档和源码档读取草稿不打断编辑，大文件跳过草稿但保留保存能力', async page => {
+  const result = await page.evaluate(async () => {
+    const { files, editor, setMode, saveCalls } = window.__it
+    const raw = '\uFEFFone\r\n\r\ntwo\r\n'
+    files.loadSession('/review/small.md', raw, 1)
+    await setMode('edit')
+    editor.focusBlock(editor.getSession().blocks[0].id)
+    const view = editor.getCmView()
+    view.dispatch({ changes: { from: 3, insert: '!' }, selection: { anchor: 4 } })
+    const state = view.state
+    const blockDraft = editor.file.captureDraft()
+    const unchanged = view === editor.getCmView() && view.state === state
+    await setMode('source')
+    editor.replaceInDocument('two', 'second')
+    const sourceDraft = editor.file.captureDraft()
+    await files.persistToDisk()
+    files.loadSession('/review/large.md', raw, 1, 22_000_000)
+    editor.replaceInDocument('one', 'first')
+    const largeDraft = editor.file.captureDraft()
+    await files.persistToDisk()
+    return [blockDraft, unchanged, sourceDraft, saveCalls[0].text, largeDraft, saveCalls[1].text]
+  })
+  const block = '\uFEFFone!\r\n\r\ntwo\r\n'
+  const source = block.replace('two', 'second')
+  assert.deepEqual(result, [block, true, source, source, null, block.replace('one!', 'first')])
 })
 
 await browser.close()

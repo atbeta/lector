@@ -84,8 +84,6 @@ const editor: DocumentEditor = createDocumentEditor({
   getViewMode: () => chrome.getViewMode(),
   setViewMode: (m) => chrome.setViewMode(m),
   forceSourceMode: () => chrome.forceSourceMode(),
-  setDocumentTitle: (p) => chrome.setDocumentTitle(p),
-  setDocPresent: (p) => chrome.setDocPresent(p),
   beforeDirty: () => outline.refresh(),
   onDirty: () => {
     // 保存按钮跟着脏状态亮/灭（见 refreshSaveButton）
@@ -103,7 +101,7 @@ const editor: DocumentEditor = createDocumentEditor({
   onStatus: () => chrome.renderStatus(),
 })
 
-const files: FileController = createFileController({ editor, chrome })
+const files: FileController = createFileController({ doc: editor.file, chrome })
 const images = createImageController({ editor })
 const menus = createDocumentMenus({
   editor,

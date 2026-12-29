@@ -19,10 +19,9 @@ interface LoadStateDeps {
 }
 
 /** 标题栏副标题 / document.title / session 标题占位:三处保持一致。 */
-function resetTitle(fileNameEl: HTMLElement): void {
-  // 空态：回到应用名。但**如果壳已经把文档名交给页面**（正在打开某个文件），
-  // 就不能写回占位——那正是"先闪 Lector、再出现文档"的中间态。
-  const boot = (window as { __lectorTitle?: string }).__lectorTitle
+function resetTitle(fileNameEl: HTMLElement, loading = false): void {
+  // 建窗传入的标题只用于加载首帧。关闭文档或读取失败后空窗不能继续显示旧文件名。
+  const boot = loading ? (window as { __lectorTitle?: string }).__lectorTitle : undefined
   fileNameEl.textContent = boot ?? 'Lector'
   fileNameEl.dataset.untitled = boot ? 'false' : 'true'
   // document.title 与原生窗口标题由 windowTitle.ts 统一写（连同脏指示）
@@ -160,7 +159,7 @@ export function renderLoadingState(deps: LoadStateDeps): void {
   label.setAttribute('aria-label', t('loading'))
   wrap.appendChild(label)
   deps.contentEl.appendChild(wrap)
-  resetTitle(deps.fileNameEl)
+  resetTitle(deps.fileNameEl, true)
   document.documentElement.classList.remove('is-empty')
   document.documentElement.classList.add('is-loading')
 }

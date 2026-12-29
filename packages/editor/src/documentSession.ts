@@ -17,6 +17,8 @@ export interface DocumentSession {
   revision: number
   /** 最后写盘的修订号。判脏仍由各承载比较内容，撤销回原文也能变干净。 */
   savedRevision: number
+  /** 每次写盘或采纳外部版本都换基线，包括毫秒时间戳相同的两次保存。 */
+  baselineId: number
   source: SourceDocument | null
   blocks: BlockView[]
   focusedId: string | null
@@ -32,6 +34,7 @@ export function createDocumentSession(): DocumentSession {
     sessionId: 0,
     revision: 0,
     savedRevision: 0,
+    baselineId: 0,
     source: null,
     blocks: [],
     focusedId: null,
@@ -72,6 +75,7 @@ export function acceptSave(
     text: snapshot.text,
     mtimeMs: mtimeMs ?? (path === session.source.path ? session.source.mtimeMs : 0),
   }
+  session.baselineId++
   session.savedRevision = snapshot.revision
   session.savedAt = Date.now()
   return true
