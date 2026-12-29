@@ -164,6 +164,8 @@ export async function initSettings() {
   mq?.addEventListener('change', () => {
     if (current.theme === 'system') {
       applyTheme('system')
+      // SVG 的颜色来自实际纸面。系统切换明暗时偏好值仍为 system，也要通知。
+      listeners.forEach((fn) => fn(current))
     }
   })
   listeners.forEach((fn) => fn(current))

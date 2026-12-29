@@ -219,7 +219,8 @@ export function decorateCodeBlock(preview: HTMLElement): void {
       const width = Math.round(diagram.clientWidth) || undefined
       return renderMermaidSvg(source, theme, undefined, width)
         .then((svg) => {
-          if (gen !== renderGen || !diagram.isConnected) return
+          // 切入源码档会暂时摘下节点。观察者被释放才代表这张图已被丢弃。
+          if (gen !== renderGen || !mermaidObservers.has(diagram)) return
           diagram.replaceChildren()
           const inner = document.createElement('div')
           inner.className = 'mermaid-svg'
@@ -227,7 +228,7 @@ export function decorateCodeBlock(preview: HTMLElement): void {
           diagram.appendChild(inner)
         })
         .catch((err: unknown) => {
-          if (gen !== renderGen || !diagram.isConnected) return
+          if (gen !== renderGen || !mermaidObservers.has(diagram)) return
           const msg = err instanceof Error ? err.message : String(err)
           diagram.replaceChildren()
           const errBox = document.createElement('div')

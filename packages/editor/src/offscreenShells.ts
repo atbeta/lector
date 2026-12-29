@@ -2,7 +2,7 @@
 // 从 documentEditor 拆出来，是为了让会话、解析时间片和滚动调度不再写在同一个函数里。
 
 import { isWhitespaceGap, type BlockView } from '@lector/core'
-import { blockPaintSurface, sameBlockPaint, type BlockPaint } from './blockPaint.ts'
+import type { BlockPaintCache } from './blockPaint.ts'
 
 /** 超过这么多块，或尾巴还在解析：屏外只占位。 */
 export const DEFER_PAINT_BLOCKS = 400
@@ -15,10 +15,7 @@ export interface OffscreenShellHost {
   hasPending(): boolean
   blockAt(index: number): BlockView | undefined
   findBlock(id: string): BlockView | undefined
-  focusedId(): string | null
-  viewMode(): string
-  paintOf(id: string): BlockPaint | undefined
-  forgetPaint(id: string): void
+  cache: BlockPaintCache
   /** 切档后卸掉已经画过的代码预览，避免占位块上留着旧的高亮节点。 */
   teardownPreview(el: HTMLElement): void
   applyMeta(el: HTMLElement, block: BlockView): void
@@ -104,7 +101,7 @@ export function createOffscreenShells(host: OffscreenShellHost) {
       guard++
       const id = el.dataset.blockId
       const block = id ? host.findBlock(id) : undefined
-      if (!block || host.paintOf(block.id)) {
+      if (!block || host.cache.has(block.id)) {
         paintObserver?.unobserve(el)
         continue
       }
@@ -130,15 +127,9 @@ export function createOffscreenShells(host: OffscreenShellHost) {
    */
   function queue(el: HTMLElement, block: BlockView): void {
     if (block.kind === 'pending' || isWhitespaceGap(block)) return
-    const next: BlockPaint = {
-      raw: block.raw,
-      kind: block.kind,
-      surface: blockPaintSurface(host.viewMode(), block.id === host.focusedId()),
-    }
-    const prev = host.paintOf(block.id)
-    if (sameBlockPaint(prev, next)) return
-    if (prev) {
-      host.forgetPaint(block.id)
+    if (host.cache.isCurrent(block)) return
+    if (host.cache.has(block.id)) {
+      host.cache.delete(block.id)
       host.teardownPreview(el)
       el.replaceChildren()
       shelled.delete(el)
@@ -172,6 +163,46 @@ export function createOffscreenShells(host: OffscreenShellHost) {
     if (height <= 0) return false
     // 人已经滚到尾巴附近才继续画，避免新内容落在视野里却还是空白。
     return host.contentEl.scrollTop + height * 2 >= host.contentEl.scrollHeight - 8
+  }
+
+  function allBlocksConnected(desired: HTMLElement[]): boolean {
+    if (desired.length === 0) return true
+    return desired[0]!.isConnected && desired[desired.length - 1]!.isConnected
+  }
+
+  /** 用 offsetTop 二分，找到滚动位置附近的块。元素都已经挂上时才用。 */
+  function indexNearScroll(desired: HTMLElement[], top: number): number {
+    let lo = 0
+    let hi = desired.length - 1
+    let ans = 0
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1
+      if (desired[mid]!.offsetTop < top) {
+        ans = mid
+        lo = mid + 1
+      } else hi = mid - 1
+    }
+    return ans
+  }
+
+  /** 长文优先画视口附近的块，其余留给占位队列。 */
+  function paintViewport(desired: HTMLElement[], pendingEl: HTMLElement | null): void {
+    const start = allBlocksConnected(desired) ? indexNearScroll(desired, host.contentEl.scrollTop) : 0
+    const limit = host.contentEl.scrollTop + Math.max(host.contentEl.clientHeight, 640) * 3
+    let cursor = Math.max(0, start - 2)
+    let painted = 0
+    for (; cursor < desired.length && painted < 180; cursor++) {
+      const el = desired[cursor]!
+      if (!el.isConnected) {
+        host.contentEl.insertBefore(el, pendingEl?.parentNode === host.contentEl ? pendingEl : null)
+      }
+      host.paintBlock(host.blockAt(cursor)!)
+      painted++
+      if (painted >= 8 && el.offsetTop > limit) {
+        cursor++
+        break
+      }
+    }
   }
 
   /** 首屏之外的块分批挂进 DOM，只占位，不画预览。 */
@@ -213,5 +244,5 @@ export function createOffscreenShells(host: OffscreenShellHost) {
     window.setTimeout(step, 16)
   }
 
-  return { deferring, yieldDelay, reset, release, has, queue, drawThisBatch, mountRest }
+  return { deferring, yieldDelay, reset, release, has, queue, drawThisBatch, paintViewport, mountRest }
 }

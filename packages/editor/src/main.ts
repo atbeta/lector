@@ -1,7 +1,7 @@
 import { detectEnv, shellAssetResolver, notifyWebviewReady } from '@lector/shell-web'
 import { setAssetResolver } from './asset.ts'
 import { initSettings, notify as notifySettings, getSettings } from './settings.ts'
-import { mermaidRenderSignature } from './mermaid.ts'
+import { bindPreviewSettings } from './previewSettings.ts'
 import { createSidebar } from './sidebar.ts'
 import { createOutline } from './outline.ts'
 import { createReadingPositionController } from './readingPositionController.ts'
@@ -17,8 +17,6 @@ import { mountSelectionBubble } from './selectionBubble.ts'
 import { mountLightbox } from './lightbox.ts'
 import { mountTip } from './tip.ts'
 import { hideContextMenu } from './contextMenu.ts'
-import { setMarkHighlight, setMathEnabled } from './mdastHtml.ts'
-import { setEmojiShortcodes } from './emojiShortcode.ts'
 import { appInfoFor } from './appInfo.ts'
 import { installGlobalErrorReporting } from './errorReporting.ts'
 import { mountWindowControls, mountHeaderScrollState } from './chrome.ts'
@@ -172,52 +170,7 @@ if (detectEnv() === 'shell') {
 files.bindShellEvents()
 files.bindCloseGuard()
 
-/**
- * mermaid 的配色与选项是**烘进 SVG** 的（不像正文那样靠 CSS 变量自动跟随），
- * 所以主题或用户配置一变就得重画图。
- *
- * 防抖 250ms：设置里的 mermaid 配置是个文本框，边打边生效，但每敲一个字符都重画
- * 整篇文档没必要——用户停下来那一刻的结果才是他要看的。
- * 指纹变了才重画：改缩进、改无关设置（字号之类）都不会走到这里。
- */
-let mermaidSig = mermaidRenderSignature()
-let mermaidRedrawTimer: number | null = null
-notifySettings((s) => {
-  void s
-  const next = mermaidRenderSignature()
-  if (next === mermaidSig) return
-  mermaidSig = next
-  if (mermaidRedrawTimer !== null) window.clearTimeout(mermaidRedrawTimer)
-  mermaidRedrawTimer = window.setTimeout(() => {
-    mermaidRedrawTimer = null
-    void editor.render()
-  }, 250)
-})
-
-//「Markdown 扩展语法」的渲染开关：渲染读的是 mdastHtml 的模块旗标，改了要立刻重画预览。
-let markHighlightOn = getSettings().markHighlight
-let mathOn = getSettings().math
-let emojiShortcodesOn = getSettings().emojiShortcodes
-setMarkHighlight(markHighlightOn)
-setMathEnabled(mathOn)
-setEmojiShortcodes(emojiShortcodesOn)
-notifySettings((s) => {
-  if (
-    s.markHighlight === markHighlightOn &&
-    s.math === mathOn &&
-    s.emojiShortcodes === emojiShortcodesOn
-  ) {
-    return
-  }
-  markHighlightOn = s.markHighlight
-  mathOn = s.math
-  emojiShortcodesOn = s.emojiShortcodes
-  setMarkHighlight(markHighlightOn)
-  setMathEnabled(mathOn)
-  setEmojiShortcodes(emojiShortcodesOn)
-  void editor.render()
-  outline.renderOutline()
-})
+bindPreviewSettings(editor.updatePreviewSettings)
 
 // 外部应用的真名（exe 产品名）：文件菜单标签是同步渲染的，等不到异步结果，
 // 所以设置一落地/一变就先把当前应用查好（带缓存，重复调用只是一次查表）。

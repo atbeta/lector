@@ -33,7 +33,8 @@ import { headingDepth, outlineNeedsRefresh } from './outlineModel.ts'
 import { showSvgInLightbox } from './lightbox.ts'
 import { closeSelectionBubble, openSelectionBubble } from './selectionBubble.ts'
 import { applyKeyedChildren } from './reconcile.ts'
-import { blockPaintSurface, sameBlockPaint, type BlockPaint } from './blockPaint.ts'
+import { createBlockPaintCache, type PreviewSettings } from './blockPaint.ts'
+import { previewSettings } from './previewSettings.ts'
 import { mdastForEditedBlock, mdastNeedsReparse, parsedSource } from './mdastSync.ts'
 import { scrollAnchorDelta, shouldAdjustScrollAnchor } from './scrollAnchor.ts'
 import { tableScrollsInColumn } from './wideTable.ts'
@@ -78,6 +79,7 @@ export interface DocumentEditor {
   getBlockElement(id: string): HTMLElement | undefined
   loadSession(path: string, raw: string, mtimeMs?: number, byteLen?: number): void
   render(): Promise<void>
+  updatePreviewSettings(settings: PreviewSettings): void
   focusBlock(id: string, intent?: CaretIntent): void
   defocus(): void
   finalizeFocused(): void
@@ -128,12 +130,7 @@ export function createDocumentEditor({
     return () => contentListeners.delete(listener)
   }
   const blocksEl = new Map<string, HTMLElement>()
-  /**
-   * 上一轮每个块真正画进 DOM 的形态。勾选 / 聚焦 / 切档都会走 render()，
-   * 但阅读档和编辑档的未聚焦块是同一份预览——把 data-mode 写进判定会让
-   * 「点一块」或「切回阅读」拆掉整篇 mermaid 和图。raw / kind / 表面没变就跳过。
-   */
-  const lastPaint = new Map<string, BlockPaint>()
+  const lastPaint = createBlockPaintCache(() => session.focusedId, previewSettings())
   /**
    * 每块 mdast 是从哪段原文解析的。
    * dirty 不能当这个信号：改完又改回磁盘原文时 dirty 是 false，树还是中间那一版。
@@ -254,12 +251,7 @@ export function createDocumentEditor({
     hasPending: () => session.blocks.some((b) => b.kind === 'pending'),
     blockAt: (index) => session.blocks[index],
     findBlock: (id) => findBlock(id),
-    focusedId: () => session.focusedId,
-    viewMode: () => getViewMode(),
-    paintOf: (id) => lastPaint.get(id),
-    forgetPaint: (id) => {
-      lastPaint.delete(id)
-    },
+    cache: lastPaint,
     teardownPreview: (el) => teardownCodePreview(el),
     applyMeta: (el, block) => applyBlockMeta(el, block),
     paintBlock: (block) => paintBlock(block),
@@ -649,14 +641,12 @@ export function createDocumentEditor({
     return blockIndex.get(id)
   }
 
-  function paintFresh(blocks: BlockView[]): BlockView[] {
-    const drawn: BlockView[] = []
-    if (blocks.length === 0) return drawn
+  function paintFresh(blocks: BlockView[]): void {
+    if (blocks.length === 0) return
     // 块 DOM 不挂的档（源码档 / 大文件档）不画块：切回来时 render() 会统一
     // reconcile，在这里画只会留下没人管的孤儿节点与假 lastPaint。
-    if (!blocksMounted()) return drawn
+    if (!blocksMounted()) return
     const pendingEl = blocksEl.get('pending') ?? null
-    const mode = getViewMode()
     const drawBatch = shells.drawThisBatch(blocks.length)
     for (const block of blocks) {
       let el = blocksEl.get(block.id)
@@ -669,15 +659,13 @@ export function createDocumentEditor({
       else if (!el.isConnected) contentEl.appendChild(el)
       const draw = block.kind === 'pending' || block.id === session.focusedId || drawBatch
       if (draw) {
-        paintBlock(block, mode)
-        drawn.push(block)
+        paintBlock(block)
       } else {
         shells.queue(el, block)
       }
     }
     const pending = session.blocks.find((b) => b.kind === 'pending')
     if (pending) paintBlock(pending)
-    return drawn
   }
 
   function sessionDefs(): DefinitionSet {
@@ -739,19 +727,11 @@ export function createDocumentEditor({
         for (const b of fresh) if (!session.originals.has(b.id)) session.originals.set(b.id, b.raw)
         paint.push(...fresh)
       }
-      const drawn = paintFresh(paint)
-      // 公式缓存是异步的：先画原文，算完再重画这一批。屏外占位不参与。
-      if (drawn.length > 0) {
-        void preRenderMath(drawn).then(() => {
-          if (generation !== parseGeneration || activeParser !== parser) return
-          for (const b of drawn) lastPaint.delete(b.id)
-          paintFresh(drawn)
-        })
-      }
+      paintFresh(paint)
       // 定义表变了只重画含引用的块。每片都重画全部已挂载块是 O(片数 × 块数)。
       if (addLinkDefinitions(paint)) {
         for (const block of session.blocks) {
-          if (block.kind === 'pending' || !blocksEl.has(block.id)) continue
+          if (block.id === session.focusedId || !lastPaint.has(block.id)) continue
           if (!mdastHasLinkReference(block.mdast)) continue
           lastPaint.delete(block.id)
           paintBlock(block)
@@ -892,16 +872,6 @@ export function createDocumentEditor({
   }
 
   /**
-   * 首屏先画这么多块，其余用时间片分批补。块数少的文档一次画完，行为与原来一致。
-   * 取值：首屏约 64KB 正文，mixed 夹具里约 1500 块。
-   */
-  const FIRST_PAINT_BLOCKS = 1500
-  /** 每批补这么多块。一批的 DOM 构建要落在一帧里（16ms 内）。 */
-  const PAINT_BATCH = 400
-  /** 正在分批补画的文档版本。换文档时递增，旧批次由此失效。 */
-  let paintGeneration = 0
-
-  /**
    * 把整篇换成给定正文——切档撤销的落点。
    *
    * 两条承载都要照顾：当前在整篇 CM 里就直接换内容；在块档里就重解析成块。
@@ -948,6 +918,7 @@ export function createDocumentEditor({
     // 永远比所有切档快照新——undoFallback 先块级后快照的顺序才成其为时序。
     operations.discardBlockOps()
     destroyBlockEditor(true)
+    destroyMermaidPanel()
     session.focusedId = null
     shells.reset()
     for (const el of blocksEl.values()) el.remove()
@@ -1007,7 +978,11 @@ export function createDocumentEditor({
       if (kept.has(id)) {
         blocks[i]!.id = `t${transplantSeq++}`
       } else if (oldIds.has(id)) {
-        blocksEl.get(id)?.remove()
+        const old = blocksEl.get(id)
+        if (old) {
+          teardownCodePreview(old)
+          old.remove()
+        }
         blocksEl.delete(id)
         lastPaint.delete(id)
         parsedRaw.delete(id)
@@ -1075,6 +1050,16 @@ export function createDocumentEditor({
     refreshDirty()
   }
 
+  function updatePreviewSettings(settings: PreviewSettings): void {
+    const diagramsChanged = lastPaint.configure(settings)
+    // 源码档只更新缓存判据。回到块档才画，整篇 CM 和撤销历史不受影响。
+    if (!session.source || !blocksMounted()) return
+    if (diagramsChanged) mermaidPanel?.refresh()
+    containStale = true
+    void render()
+    renderOutline()
+  }
+
   async function render() {
     // 大文件没有块：正文区由 mountLargeDocument 挂的整篇 CM 占据，
     // 任何走块渲染的路径（切档、markDirty 之后等）都必须绕开，否则会把 CM 清掉。
@@ -1094,14 +1079,20 @@ export function createDocumentEditor({
     // 票号只在「这次绘制确实结束」时才允许清暂停。中途又来一次 render，或换了文档，旧的收尾作废。
     const pauseTicket = ++parsePauseTicket
     parsePaused = true
-    // 预渲染 KaTeX：走一次 katex 库加载 + 所有 math 节点并行渲染,之后 renderBlockHtml 同步读 cache。
-    // 文档无 math 节点时,这步 0 开销。
-    await preRenderMath(session.blocks)
+    // 小文档先预热公式，长文档只为实际进入视口的块渲染公式。
+    const deferred = shells.deferring()
+    if (!deferred) await preRenderMath(session.blocks)
     // await 期间可能切进了源码档 / 大文件档：那时 #content 只剩整篇 CM，
     // 这轮把块画进去就是孤儿 DOM（曾经几千个块一次塞进源码档）。
     if (pauseTicket !== parsePauseTicket || !session.source || !blocksMounted()) return
-    // 定义一变，引用它的块 raw 没变也得重画（sameBlockPaint 只看 raw/kind/表面）
-    if (setLinkDefinitions(session.blocks)) lastPaint.clear()
+    // 定义一变，只有引用它的预览需要重画，正在输入的 CM 不能被拆掉。
+    if (setLinkDefinitions(session.blocks)) {
+      for (const block of session.blocks) {
+        if (block.kind !== 'pending' && block.id !== session.focusedId && block.raw.includes('[')) {
+          lastPaint.delete(block.id)
+        }
+      }
+    }
     const desired: HTMLElement[] = []
     const seen = new Set<string>()
     for (const block of session.blocks) {
@@ -1131,110 +1122,29 @@ export function createDocumentEditor({
       containMode = mode
       containStale = true
     }
-    const paintGen = ++paintGeneration
     const unpause = () => {
-      if (pauseTicket !== parsePauseTicket) return
-      parsePaused = false
+      if (pauseTicket === parsePauseTicket) parsePaused = false
     }
-    // 光标意图留给聚焦块挂上 CM 时用掉。在这里清掉的话，结构编辑刚设好的落点
-    // （跨块删除后的接缝、块首 Backspace 回到上一段末尾）会在绘制前丢掉。
-    if (shells.deferring()) {
-      // 长文：先把当前这一屏画完，其余只挂占位。全文 HTML 不在打开的关键路径上。
-      const start = allBlocksConnected(desired) ? indexNearScroll(desired, contentEl.scrollTop) : 0
-      const limit = contentEl.scrollTop + Math.max(contentEl.clientHeight, 640) * 3
-      let cursor = Math.max(0, start - 2)
-      let painted = 0
-      const pendingEl = blocksEl.get('pending') ?? null
-      for (; cursor < desired.length && painted < 180; cursor++) {
-        const el = desired[cursor]!
-        if (pendingEl && pendingEl.parentNode === contentEl) contentEl.insertBefore(el, pendingEl)
-        else if (!el.isConnected) contentEl.appendChild(el)
-        paintBlock(session.blocks[cursor]!, mode)
-        painted++
-        if (painted >= 8 && el.offsetTop > limit) {
-          cursor++
-          break
-        }
-      }
+    if (deferred) {
+      shells.paintViewport(desired, blocksEl.get('pending') ?? null)
       scheduleBlockContainment()
-      // 中途切走块档就停挂：那边 #content 只该有整篇 CM，切回来时
-      // render() 会重新 reconcile 全部块。
-      shells.mountRest(desired, () => paintGen === paintGeneration && blocksMounted(), unpause)
+      shells.mountRest(desired, () => pauseTicket === parsePauseTicket && blocksMounted(), unpause)
       return
     }
-    // 块很多时只先画首屏，其余分批补（见 paintRestInBatches）
-    const batching = desired.length > FIRST_PAINT_BLOCKS
-    applyKeyedChildren(contentEl, batching ? desired.slice(0, FIRST_PAINT_BLOCKS) : desired)
-    const firstCount = batching ? FIRST_PAINT_BLOCKS : session.blocks.length
-    for (let i = 0; i < firstCount; i++) paintBlock(session.blocks[i]!, mode)
+    // 超过屏外占位阈值的文档已在上面处理，剩下的小文档一次画完。
+    applyKeyedChildren(contentEl, desired)
+    for (const block of session.blocks) paintBlock(block)
     scheduleBlockContainment()
-    if (batching) paintRestInBatches(desired, firstCount, paintGen, unpause)
-    else unpause()
-  }
-
-  function allBlocksConnected(desired: HTMLElement[]): boolean {
-    if (desired.length === 0) return true
-    return desired[0]!.isConnected && desired[desired.length - 1]!.isConnected
-  }
-
-  /** 用 offsetTop 二分，找到滚动位置附近的块。元素都已经挂上时才用。 */
-  function indexNearScroll(desired: HTMLElement[], top: number): number {
-    let lo = 0
-    let hi = desired.length - 1
-    let ans = 0
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1
-      if (desired[mid]!.offsetTop < top) {
-        ans = mid
-        lo = mid + 1
-      } else hi = mid - 1
-    }
-    return ans
-  }
-
-  /** 首屏之后的块分批补进 DOM。每批让出一次主线程，滚动与输入不受挡。 */
-  function paintRestInBatches(
-    desired: HTMLElement[],
-    from: number,
-    generation: number,
-    onDone: () => void,
-  ): void {
-    let cursor = from
-    const step = () => {
-      // 同 mountRest：中途切走块档，剩下的批次不再往 #content 里挂。
-      if (generation !== paintGeneration || !blocksMounted()) {
-        onDone()
-        return
-      }
-      const end = Math.min(cursor + PAINT_BATCH, desired.length)
-      const mode = getViewMode()
-      for (let i = cursor; i < end; i++) {
-        contentEl.appendChild(desired[i]!)
-        paintBlock(session.blocks[i]!, mode)
-      }
-      cursor = end
-      if (cursor < desired.length) window.setTimeout(step, 0)
-      else {
-        renderOutline()
-        onDone()
-      }
-    }
-    window.setTimeout(step, 0)
+    unpause()
   }
 
   /** 只重画一块。聚焦/失焦走这条，避免整篇 render() 先 await 公式再按文档序重画上一块。 */
-  function paintBlock(block: BlockView, mode: string = getViewMode()): void {
+  function paintBlock(block: BlockView): void {
     // 块 DOM 不挂的档不画块：早退且不写 lastPaint，否则回来时以为画过了。
     if (!blocksMounted()) return
     const el = blocksEl.get(block.id)
     if (!el) return
-    const focused = block.id === session.focusedId
-    const next = {
-      raw: block.raw,
-      kind: block.kind,
-      surface: blockPaintSurface(mode, focused),
-    }
-    if (sameBlockPaint(lastPaint.get(block.id), next)) return
+    if (lastPaint.isCurrent(block)) return
     // 占位块的估高和真实高度往往对不上。只补偿「整块还在视口顶边之上」的那一段，
     // 人正在看的块长高就留在眼前。
     const wasShell = shells.has(el)
@@ -1246,7 +1156,18 @@ export function createDocumentEditor({
     renderBlockContent(el, block)
     // 必须在 renderBlockContent 之后：它每轮 replaceChildren 会把子节点清掉
     appendBlockChrome(el, block)
-    lastPaint.set(block.id, next)
+    lastPaint.remember(block)
+    // 分片尾部、屏外占位与刚失焦的块不一定走过整篇公式预热。只补当前这块，
+    // 等待期间换表、改正文、切档或重新聚焦都不能让旧结果动 DOM。
+    if (block.id !== session.focusedId && block.kind !== 'pending' && block.raw.includes('$')) {
+      const mdast = block.mdast
+      void preRenderMath([block])?.then(() => {
+        if (block.id === session.focusedId || findBlock(block.id) !== block ||
+          block.mdast !== mdast || !lastPaint.has(block.id)) return
+        lastPaint.delete(block.id)
+        if (blocksMounted()) paintBlock(block)
+      })
+    }
     if (before && before.bottom <= viewportTop + 1) anchorShellAbove(el, before, viewportTop)
     markWideTables(el)
   }
@@ -1513,6 +1434,8 @@ export function createDocumentEditor({
     const original = session.originals.get(block.id) ?? block.raw
     block.raw = text
     block.dirty = text !== original
+    // 输入已在当前 CM 内显示，预览设置变化时不必再为同一次输入重挂。
+    lastPaint.remember(block)
     // 删回磁盘原文时 dirty 变 false，树却还是加字那一版。状态行不能再信这棵树。
     if (from !== text) markMdastStale(block)
     else markMdastFresh(block)
@@ -1702,13 +1625,7 @@ export function createDocumentEditor({
         // 把 lastPaint 对齐到当前形态，下面 render() 就会跳过这块的重画——
         // CM 会话、光标/选区、IME 组合原样保留，其余块的预览刷新照常。
         const focused = session.blocks.find((b) => b.id === session.focusedId)
-        if (focused) {
-          lastPaint.set(focused.id, {
-            raw: focused.raw,
-            kind: focused.kind,
-            surface: blockPaintSurface(getViewMode(), true),
-          })
-        }
+        if (focused) lastPaint.remember(focused)
       } else {
         destroyBlockEditor(false)
         session.focusedId = null
@@ -1735,6 +1652,12 @@ export function createDocumentEditor({
     destroyBlockEditor(false)
     blockHistory.clear()
     destroyMermaidPanel()
+    // 源码档会临时摘下预览，连同这些离屏图表的观察者也要释放。
+    for (const block of session.blocks) {
+      if (block.kind !== 'code') continue
+      const el = blocksEl.get(block.id)
+      if (el) teardownCodePreview(el)
+    }
     blocksEl.clear()
     liveText.clear()
     pendingEmptyFocus = null
@@ -1743,7 +1666,6 @@ export function createDocumentEditor({
     lastEditedId = null
     operations.clearUndo()
     // 旧时间片不能再往下一次会话里追加块。
-    paintGeneration++
     parseGeneration++
     parsePauseTicket++
     activeParser = null
@@ -1797,6 +1719,7 @@ export function createDocumentEditor({
     getBlockElement,
     loadSession,
     render,
+    updatePreviewSettings,
     focusBlock,
     defocus,
     finalizeFocused,

@@ -6,6 +6,7 @@
 //   node tools/verify-ui.mjs              # 自动起 vite、自动找浏览器
 //   node tools/verify-ui.mjs --strict     # 没浏览器 / 跳过 → 失败
 //   node tools/verify-ui.mjs --session-only # 只跑文档生命周期回归
+//   node tools/verify-ui.mjs --ci          # 跑文档生命周期和预览回归
 //   node tools/verify-ui.mjs --no-serve   # 复用已在跑的 server（不起）
 //   LECTOR_VERIFY_PORT=5199 node tools/verify-ui.mjs
 //
@@ -31,6 +32,7 @@ const SCRIPTS = [
   ['soft-break-verify', 'tools/soft-break-verify.mjs'],
   ['refactor-verify', 'tools/refactor-verify.mjs'],
   ['session-verify', 'tools/session-verify.mjs'],
+  ['preview-verify', 'tools/preview-verify.mjs'],
   ['block-indicator-verify', 'tools/block-indicator-verify.mjs'],
   ['source-dirty-verify', 'tools/source-dirty-verify.mjs'],
   ['source-parse-verify', 'tools/source-parse-verify.mjs'],
@@ -154,6 +156,7 @@ try {
   console.log(`[verify-ui] 浏览器：${exe}（${why}）`)
   for (const [name, file] of SCRIPTS) {
     if (args.includes('--session-only') && name !== 'session-verify') continue
+    if (args.includes('--ci') && name !== 'session-verify' && name !== 'preview-verify') continue
     console.log(`\n──────── ${name} ────────`)
     results.push(await runScript(name, file))
   }

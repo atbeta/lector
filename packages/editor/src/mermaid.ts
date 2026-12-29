@@ -219,12 +219,12 @@ function themeParts(theme: 'light' | 'dark'): {
   // 判重键里必须带上纸墨本身：阅读主题（纸 / 米黄 / 书）会改 --card / --foreground，
   // 只按 light/dark 判重的话，换成米黄纸面之后图还是旧的白底。
   // 也要带上用户配置：配置一变就得重新 initialize，否则新配置要等下次切主题才生效。
-  const key = `${next}::${baseVars.background ?? ''}::${baseVars.primaryColor ?? ''}::${baseVars.primaryBorderColor ?? ''}::${baseVars.textColor ?? ''}::${baseVars.lineColor ?? ''}::${baseVars.fontFamily}::${user.signature}`
+  const key = JSON.stringify([next, baseVars, user.signature])
   return { next, baseVars, user, key }
 }
 
-function applyTheme(mermaid: Mermaid, theme: 'light' | 'dark'): void {
-  const { next, baseVars, user, key } = themeParts(theme)
+function applyTheme(mermaid: Mermaid, parts: ReturnType<typeof themeParts>): void {
+  const { next, baseVars, user, key } = parts
   if (lastThemeKey === key) return
   mermaid.initialize(
     mergeMermaidConfig(
@@ -371,8 +371,7 @@ export function mermaidRenderSignature(): string {
     typeof document !== 'undefined' && document.documentElement.getAttribute('data-theme') === 'dark'
       ? 'dark'
       : 'light'
-  // 纸面 + 图表强调色都要进签名：两者都烘进 SVG，换主题时必须重画。
-  return `${theme}::${cssRgbToken('--card', '')}::${cssRgbToken('--content-accent', '')}::${effectiveUserConfig().signature}`
+  return themeParts(theme).key
 }
 
 /** 生成全局唯一的 mermaid render id（库要求 id 不重复）。 */
@@ -467,7 +466,9 @@ export async function renderMermaidSvg(
   //   栏宽由调用方传入（图所在容器的实际宽度）——全局 querySelector 会抓到
   //   文档里第一个 .reading-prose，多栏/测试环境下量错对象。
   const measured = measuredColumn(columnWidth)
-  const key = `${theme}::${measured}::${cssRgbToken('--card', '')}::${cssRgbToken('--content-accent', '')}::${effectiveUserConfig().signature}::${code}`
+  // 在入队时捕获渲染参数，避免排队期间换主题后把新 SVG 写进旧主题的缓存。
+  const parts = themeParts(theme)
+  const key = `${parts.key}::${measured}::${code}`
   const hit = cacheGet(key)
   if (hit !== undefined) return hit
 
@@ -475,7 +476,7 @@ export async function renderMermaidSvg(
     const again = cacheGet(key)
     if (again !== undefined) return again
     const mermaid = await getMermaid()
-    applyTheme(mermaid, theme)
+    applyTheme(mermaid, parts)
     const svg = await renderIntoHost(mermaid, code, measured, id)
     cachePut(key, svg)
     return svg

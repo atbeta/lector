@@ -21,6 +21,7 @@ export interface MermaidLivePanel {
   el: HTMLElement
   /** CM onChange 转发进来：传整段块 raw（含围栏）。 */
   update(raw: string): void
+  refresh(): void
   destroy(): void
 }
 
@@ -105,6 +106,12 @@ export function createMermaidLivePanel(
     }, DEBOUNCE_MS)
   }
 
+  function refresh(): void {
+    if (timer !== null) clearTimeout(timer)
+    timer = null
+    renderNow(lastSource)
+  }
+
   function destroy(): void {
     if (timer !== null) clearTimeout(timer)
     timer = null
@@ -121,5 +128,5 @@ export function createMermaidLivePanel(
     if (lastGoodSvg) onOpenLightbox(lastGoodSvg)
   })
 
-  return { el, update, destroy }
+  return { el, update, refresh, destroy }
 }

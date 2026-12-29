@@ -151,7 +151,8 @@ function referenceSuffix(n: Node): string {
 /** 走一块 mdast,找出所有 math / inlineMath,调 katex 渲完后填表。
  *  单条公式出错绝不让整篇崩：renderMathToHtml 的 reject 在这里被吃掉，
  *  把该式的退化原文写进缓存，渲染层读到就按原样显示。 */
-export async function preRenderMath(blocks: ReadonlyArray<{ mdast: unknown }>): Promise<void> {
+export function preRenderMath(blocks: ReadonlyArray<{ mdast: unknown }>): Promise<void> | undefined {
+  if (!mathEnabled) return
   const pending: Array<Promise<void>> = []
   for (const b of blocks) {
     visitMath(b.mdast, (tex, display) => {
@@ -175,7 +176,7 @@ export async function preRenderMath(blocks: ReadonlyArray<{ mdast: unknown }>): 
     })
   }
   if (pending.length === 0) return
-  await Promise.all(pending)
+  return Promise.all(pending).then(() => {})
 }
 
 function visitMath(
