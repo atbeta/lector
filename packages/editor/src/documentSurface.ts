@@ -79,6 +79,17 @@ export interface WholeDocumentSurfaceDeps {
   restoreWhole(raw: string): boolean
 }
 
+/** 整篇 CM 自己滚动。卸载时解除订阅，旧容器不得再为下一份文档记录位置。 */
+export function bindDocumentScroll(view: EditorView, onScroll: () => void): () => void {
+  const scroller = view.scrollDOM
+  function record() {
+    document.getElementById('titlebar')?.classList.toggle('scrolled', scroller.scrollTop > 4)
+    onScroll()
+  }
+  scroller.addEventListener('scroll', record, { passive: true })
+  return () => scroller.removeEventListener('scroll', record)
+}
+
 // 块内与整篇 CM 共用输入路径，统一走事务，以便正文监听器与撤销链同时生效。
 export function insertIntoView(view: EditorView, text: string, scrollIntoView: boolean): void {
   const pos = view.state.selection.main.head

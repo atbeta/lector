@@ -1,4 +1,3 @@
-import { createSourceDocument } from '@lector/core'
 import type { EditorView } from '@codemirror/view'
 import { createEditorHistory } from './editorHistory.ts'
 import { createFocusedBlock } from './focusedBlock.ts'
@@ -14,18 +13,16 @@ import { createBlockSurface } from './blockSurface.ts'
 import { createBlockText } from './blockText.ts'
 import { createFileDocument, type FileDocument } from './documentFile.ts'
 import { rebaseBlocks } from './blockBaseline.ts'
-import { openBlockTable, rebuildBlockTable } from './blockTable.ts'
+import { createDocumentModes } from './documentModes.ts'
+import { createDocumentLifecycle } from './documentLifecycle.ts'
 import { t } from './i18n.ts'
-import {
-  createDocumentSession, documentVersion, resetSession, sameVersion,
-  type DocumentSession, type SaveSnapshot,
-} from './documentSession.ts'
+import { createDocumentSession, sameVersion, type DocumentSession } from './documentSession.ts'
 import type { CaretIntent } from './caretNavigation.ts'
 import { createBlockOperations, type BlockOperations } from './blockOperations.ts'
 import { createLargeDocument } from './largeDocument.ts'
 import { createSourceEditor } from './sourceDocument.ts'
 import { createWholeDocumentSurface, type DocumentSurface } from './documentSurface.ts'
-import { createViewMode, type ViewMode } from './viewMode.ts'
+import type { ViewMode } from './viewMode.ts'
 
 /** 外围视图就绪后再订阅。编辑器的创建和正文操作都不依赖这些视图。 */
 export interface EditorViewObserver {
@@ -96,13 +93,6 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     onWordsReady: () => notifyView('onStatus'),
   })
 
-  const { getViewMode, setViewMode } = createViewMode({
-    isLarge,
-    defocus: () => focus.defocus(),
-    render,
-    onChange: () => notifyView('onModeChange'),
-  })
-
   const sourceEditor = createSourceEditor({
     contentEl,
     onDocChanged: () => markDirty(),
@@ -112,7 +102,7 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
   })
 
   const renderer = createBlockRenderer({
-    session, contentEl, getViewMode, blocksMounted,
+    session, contentEl, getViewMode: () => modes.getViewMode(), blocksMounted,
     mountFocused: (el, host, block) => focus.mountFocused(el, host, block),
     settings: previewSettings(),
     onShellsDone: () => notifyView('renderOutline'),
@@ -140,12 +130,12 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     focusBlock: (id, intent) => focus.focusBlock(id, intent),
     forgetBlockViews: removed => focus.forgetBlockViews(removed),
     focusAfterStructuralEdit: (id, intent) => focus.focusAfterStructuralEdit(id, intent),
-    insertImageMarkdownAtCaret: (md) => insertImageMarkdownAtCaret(md),
+    insertImageMarkdownAtCaret,
     onUndo: (label) => showToast(label),
     // 拆块 / 插图会往块表里塞 end 为 0 的新块。解析没完时先排空，避免把占位块的尾巴算成整篇。
     beforeStructuralEdit: parsing.flush,
     // 切档撤销的落点：把整篇换成给定正文。当前在哪一档就走哪一档的承载。
-    replaceWholeDocument: (raw) => restoreWholeDocument(raw),
+    replaceWholeDocument: raw => surface().restoreWhole(raw),
     // 重做基线的正文口径：与「保存会写什么」同源（见 documentSurface 的注释）。
     wholeText: () => surface().saveText(),
   })
@@ -175,6 +165,15 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     },
   })
 
+  const modes = createDocumentModes({
+    session, sourceEditor, renderer, parsing, history, focus,
+    isLarge: large.isActive, closeFindBar, refreshDirty, notifyView,
+  })
+  const lifecycle = createDocumentLifecycle({
+    session, contentEl, modes, large, parsing, refreshDirty, notifyView,
+    beginMode: history.beginMode, focusBlock: focus.focusBlock,
+  })
+
   // ── 正文的三种承载（见 documentSurface.ts）──
   // 读/写正文的功能一律走 surface()，不再按 sourceEditor.isActive() /
   // large.isActive() 各写各的分支——0.39.x 那批 bug 全是「某个功能忘了
@@ -183,12 +182,8 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
   const blockSurface = createBlockSurface({
     session, contentEl, text: blockText, focus, operations, markDirty, render,
     flushParsing: parsing.flush,
+    restoreBlocks: modes.restoreBlocks,
     scrollTo: id => renderer.getElement(id)?.scrollIntoView({ behavior: 'auto', block: 'center' }),
-    restoreBlocks(raw) {
-      focus.release(false)
-      renderer.detach()
-      replaceBlockTable(raw)
-    },
   })
 
   /** 源码档承载：正文在整篇 CM 里，块表只是切进来之前留着的旧物。 */
@@ -236,11 +231,6 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     return surface().kind === 'blocks'
   }
 
-  /** 当前正文的滚动容器：普通档是 #content，整篇 CM（源码档 / 大文件档）是自己的滚动层。 */
-  function activeScroller(): HTMLElement | null {
-    return surface().scroller()
-  }
-
   function markDirty(opts?: { fromTyping?: boolean; kind?: string }) {
     session.revision++
     refreshDirty('edit', opts)
@@ -261,134 +251,6 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     notifyView('onDirty')
   }
 
-  function loadSession(path: string, raw: string, mtimeMs = Date.now(), byteLen?: number) {
-    const source = createSourceDocument(path, raw, mtimeMs)
-    resetDocumentState(source)
-    // 大文件逃生舱：超预算就不解析、不建块，整篇交给一个裸 CM（见 largeDocument.ts）。
-    // 字节数由壳给出（read_file 的 byte_len）；浏览器预览退回 Blob 大小。
-    const bytes = byteLen ?? new Blob([raw]).size
-    const text = source.text
-    // 先做开解析前的廉价预检（字节上限 + 切不开的巨块）；过了才同步解析首屏，
-    // 再按首屏密度投射全文块数。超过可交互预算就转纯文本，不必把几万块画进 DOM。
-    const opened = large.configure(text, bytes) ? null : parsing.beginOpen(text)
-    const emptyFocus = opened && !large.overBlockBudget(opened.blocks.length, opened.covered, text.length)
-      ? openBlockTable(session, opened.blocks)
-      : null
-    history.beginMode(text)
-    contentEl.innerHTML = ''
-    contentEl.scrollTop = 0
-    if (large.isActive()) {
-      activateLargeMode()
-    } else {
-      activateIrMode(emptyFocus)
-      // 首屏或源码档可能已暂停解析。调度器保留尾部任务，恢复后再启动。
-      if (opened?.parser) {
-        // 精确词数要等 mdast 齐全。先给一个后台近似值，状态行不必停在「解析中」。
-        large.beginWordCount()
-        parsing.start(opened.parser)
-      }
-    }
-  }
-
-  /** 大文件档：整篇裸 CM，锁在源码档，块渲染全部绕开。 */
-  function activateLargeMode(): void {
-    contentEl.classList.add('large-doc')
-    document.documentElement.classList.add('large-file')
-    void setViewMode('source')
-    large.mountLargeDocument()
-    large.showLargeFileBar()
-    notifyView('resetOutline')
-    notifyView('renderOutline')
-    notifyView('restoreReadingPosition')
-    // 复位脏点/保存按钮/状态行（换文档前的 dirty 类不能留着）
-    refreshDirty()
-  }
-
-  /** 常规块 IR 档：首屏渲染 + 阅读位置 + 大纲。 */
-  function activateIrMode(emptyFocus: string | null): void {
-    render()
-    refreshDirty()
-    // 恢复上次的阅读位置。放在 render 之后：需要块已经进 DOM 才能滚到位。
-    // 用 rAF 等一帧，避免和 render 的布局在同一帧里打架。
-    notifyView('restoreReadingPosition')
-    // 换文档后大纲要重建：标题变了（在 render() 之后，此时块元素才就绪）
-    notifyView('renderOutline')
-    // 空文档：进编辑档并把光标放进去。
-    // 只合成空段落是不够的——空段落没有可见表面，阅读档里看不到也点不到，
-    // 那还是"打不了字"；光标本身就是这里唯一需要的占位。
-    // 用 rAF 等这一轮渲染落地再聚焦，否则可能拿到还没进 DOM 的块（表现为"点了没反应"）。
-    if (emptyFocus) {
-      void setViewMode('edit')
-      const sessionId = session.sessionId
-      requestAnimationFrame(() => {
-        if (sessionId === session.sessionId && getViewMode() === 'edit') focus.focusBlock(emptyFocus)
-      })
-    }
-    large.clearLargeFileBar()
-  }
-
-  /**
-   * 把整篇换成给定正文——切档撤销的落点。
-   *
-   * 两条承载都要照顾：当前在整篇 CM 里就直接换内容；在块档里就重解析成块。
-   * 换完立刻重算脏状态，状态行与保存按钮要跟着动。
-   */
-  function restoreWholeDocument(raw: string): void {
-    // 换到哪一档就由哪一档的承载动手：源码档 replaceAll、块档重解析、
-    // 大文件档不支持切档撤销（restoreWhole 恒 false，直接返回）。
-    surface().restoreWhole(raw)
-  }
-
-  /** 源码档：拆掉块 DOM，挂上整篇 CM。块对象先留着，没改字切回去还能用。 */
-  function ensureSourceView(): void {
-    if (sourceEditor.isActive()) return
-    // 查找栏持有打开时的承载。切换前清掉旧高亮、延迟任务和替换入口。
-    closeFindBar()
-    focus.finalizeFocused()
-    const text = history.settleMode()
-    history.discardBlockOps()
-    focus.release(true)
-    parsing.pause()
-    renderer.detach()
-    // 判脏的基准是磁盘原文，不是刚挂上去的那份：源码档里挂的可能是块拼出来的脏文本。
-    sourceEditor.mount(text, session.source?.text ?? '')
-    notifyView('renderOutline')
-  }
-
-  /** 旧解析任务和结构撤销闭包都指向旧块对象。只有按 id 保存的预览和块内历史可以接回。 */
-  function replaceBlockTable(text: string): void {
-    parsing.reset()
-    const previous = session.blocks
-    const kept = rebuildBlockTable(session, text)
-    for (const block of previous) {
-      if (!kept.has(block.id)) renderer.forget(block.id)
-    }
-    history.retain(kept)
-    history.discardBlockOps()
-  }
-
-  /** 离开源码档。全文没变就沿用原来的块；变了才按整篇重解析。 */
-  function commitSourceView(): void {
-    if (!sourceEditor.isActive() || !session.source) return
-    closeFindBar()
-    // 行尾按磁盘原文还原：CM 里只有 LF，直接拿它重解析块，
-    // 混合换行的文件会整篇改字节（撞产品红线）。
-    const text = history.settleMode()
-    // 保存回执可能改变混合行尾。即便 CM 的 LF 文本相同，原文变化也要重建块表。
-    const changed = text !== sourceEditor.mountedText()
-    sourceEditor.destroy(true)
-    if (!changed) {
-      refreshDirty()
-      // 正文没变，块表沿用——但大纲还停在源码档那句「不提供」上，得重画回来。
-      // 不能只靠 outline.refresh()：它按标题签名判断，签名没变就不会重建。
-      notifyView('renderOutline')
-      return
-    }
-    replaceBlockTable(text)
-    // 块表换了，重算脏状态并让大纲跟上（源码档里改的标题到这里才落地）。
-    refreshDirty()
-  }
-
   function updatePreviewSettings(settings: PreviewSettings): void {
     const diagramsChanged = renderer.configure(settings)
     // 源码档只更新缓存判据。回到块档才画，整篇 CM 和撤销历史不受影响。
@@ -398,38 +260,12 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     notifyView('renderOutline')
   }
 
-  async function render() {
-    // 大文件没有块：正文区由 mountLargeDocument 挂的整篇 CM 占据，
-    // 任何走块渲染的路径（切档、markDirty 之后等）都必须绕开，否则会把 CM 清掉。
-    if (large.isActive()) return
-    // 源码档同样是整篇一个 CM。切进来才挂，切走才把文本交回块表。
-    if (session.source && getViewMode() === 'source') {
-      ensureSourceView()
-      return
-    }
-    if (sourceEditor.isActive()) commitSourceView()
-    // 没打开文档时 contentEl 归空态/加载态管（loadState.ts），这里没有块可渲染。
-    // 不设防的话 applyKeyedChildren(contentEl, []) 会把空态 UI 整个抹掉——
-    // 实际发生过：启动时主题从系统预判切到设置值触发 mermaid 重画（main.ts 的
-    // notify → 250ms 后 render），空态闪一下就变白屏。
-    if (!session.source) return
-    // 暂停至当前轮绘制完成，包括分批挂载的屏外占位。
-    parsing.pause()
-    await renderer.render(parsing.resume)
+  function render(): Promise<void> {
+    return modes.render()
   }
 
   function insertImageMarkdownAtCaret(md: string) {
     surface().insertAtCaret(md)
-  }
-
-  /**
-   * 正文里做一次纯文本替换（图片占位的 token → 最终 src 用）。
-   * 这段文本可能住在三处：大文件的整篇 CM、聚焦块的 CM、普通块的 raw——按序找，
-   * 命中才改并返回 true。用户趁异步把占位删了会返回 false，调用方放弃回写即可。
-   * CM 路径走 dispatch（光标、撤销链、脏标记都走既有监听）；块路径复用 setBlockRaw。
-   */
-  function replaceInDocument(find: string, replacement: string): boolean {
-    return surface().replaceText(find, replacement)
   }
 
   function openFind() {
@@ -447,49 +283,12 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     findBar(target)
   }
 
-  /** 当前会把什么写回磁盘——与状态行的字数取自同一份文本。 */
-  function allRawText(): string {
-    return surface().text()
-  }
-
-  /**
-   * 恢复草稿要记的正文。
-   *
-   * 与「保存会写什么」同源：源码档里正文在整篇 CM 里，块表是切进来之前的旧内容，
-   * 拿块表拼草稿会把用户在源码档里的改动丢掉。
-   */
-  function draftText(): string {
-    return surface().saveText()
-  }
-
-  function prepareSave(): DocumentSurface {
-    const surf = surface()
-    // 块档存盘前先收拢聚焦块：finalizeFocused 会关选中气泡这类交互件，
-    // 有副作用就不能塞进 blocks.saveText——恢复草稿走定时器，不该碰它。
-    if (surf.kind === 'blocks') focus.finalizeFocused()
-    return surf
-  }
-
-  function captureSave(): SaveSnapshot {
-    return prepareSave().captureSave(documentVersion(session))
-  }
-
-  function restoreDraft(raw: string): boolean {
-    const source = session.source
-    if (!source || session.dirty) return false
-    // 恢复只替换正文，保留路径、磁盘原文、编码与 mtime。回到磁盘原文仍可判净。
-    const draft = createSourceDocument(source.path, raw, source.mtimeMs)
-    const text = source.newline === 'mixed' ? raw.slice(draft.hasBom ? 1 : 0) : draft.text
-    return surface().restoreWhole(text)
-  }
-
-  function onSaved(snapshot: SaveSnapshot, pathChanged: boolean): void {
+  function onSaved(pathChanged: boolean): void {
     if (pathChanged) {
       setCurrentMdPath(session.source?.path ?? null)
       // 相对图片以新路径为准，正在输入的 CM 不重挂。
       renderer.invalidatePreviews()
     }
-    surface().markSaved(snapshot)
     if (blocksMounted()) {
       focus.preserveOnSave()
       void render()
@@ -497,61 +296,19 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     refreshDirty('save')
   }
 
-  function resetDocument(): void {
-    resetDocumentState(null)
-    refreshDirty()
-  }
-
-  /** 关闭、重载、打开都要使上一份正文的后台任务和编辑历史失效。 */
-  function resetDocumentState(source: DocumentSession['source']): void {
-    closeFindBar()
-    focus.release(false)
-    history.reset()
-    parsing.reset()
-    renderer.reset()
-    large.destroy()
-    large.deactivate()
-    sourceEditor.destroy(false)
-    resetSession(session, source)
-    setCurrentMdPath(source?.path ?? null)
-    large.clearLargeFileBar()
-    contentEl.classList.remove('large-doc', 'source-doc')
-    document.documentElement.classList.remove('large-file')
-  }
-
-  function getSession(): DocumentSession {
-    return session
-  }
-
-  function getCmView(): EditorView | null {
-    return sourceEditor.getView() ?? focus.getView()
-  }
-
-  function isLarge(): boolean {
-    return large.isActive()
-  }
-
-  function getLargeInfo(): { bytes: number; totalLines: number; words: number | null } {
-    return large.getInfo()
-  }
-
-  function getBlockElement(id: string): HTMLElement | undefined {
-    return renderer.getElement(id)
-  }
-
   return {
-    getSession,
-    getViewMode,
-    setViewMode,
+    getSession: () => session,
+    getViewMode: modes.getViewMode,
+    setViewMode: modes.setViewMode,
     subscribeView,
-    getCmView,
-    isLarge,
-    getLargeInfo,
-    activeScroller,
-    getBlockElement,
+    getCmView: () => sourceEditor.getView() ?? focus.getView(),
+    isLarge: large.isActive,
+    getLargeInfo: large.getInfo,
+    activeScroller: () => surface().scroller(),
+    getBlockElement: renderer.getElement,
     file: createFileDocument({
-      session, loadSession, resetDocument, captureSave, onSaved, draftText, restoreDraft, onContentChange,
-      canRecover: () => !isLarge(),
+      session, ...lifecycle, surface, onSaved, onContentChange,
+      finalizeFocused: focus.finalizeFocused,
       onStatus: () => notifyView('onStatus'),
     }),
     render,
@@ -559,14 +316,14 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     focusBlock: focus.focusBlock,
     defocus: focus.defocus,
     finalizeFocused: focus.finalizeFocused,
-    allRawText,
+    allRawText: () => surface().text(),
     insertImageMarkdownAtCaret,
-    replaceInDocument,
+    replaceInDocument: (find, replacement) => surface().replaceText(find, replacement),
     openFind,
     undo: history.undo,
     redo: history.redo,
     operations,
-    isSourceMode: () => sourceEditor.isActive(),
+    isSourceMode: sourceEditor.isActive,
     sourcePlainText: () => (sourceEditor.isActive() ? sourceEditor.text() : null),
   }
 }

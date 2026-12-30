@@ -1,4 +1,5 @@
 import { WholeDocumentText } from './sourceText.ts'
+import { bindDocumentScroll } from './documentSurface.ts'
 import { mountEditor, type CmHandle } from './cm.ts'
 import type { FindMatch } from './findMatch.ts'
 import { getSettings } from './settings.ts'
@@ -123,8 +124,10 @@ export function createLargeDocument({ contentEl, getSourceText, onDirty, onScrol
   // 否则首次初始化时会撞上 `let` 的暂时性死区（ReferenceError），
   // 整个初始化 IIFE 中断，窗口控件与空态都挂不上（真机上就是"右上角按钮消失 + 白屏"）。
   const body = new WholeDocumentText()
+  let unbindScroll: (() => void) | null = null
   let largeMode = false
   let largeCm: CmHandle | null = null
+  let bar: HTMLElement | null = null
   // 脏判据只有一个：largeDirty。刻意不保存"载入时的全文快照"——旧实现里那个
   // largeSnapshot 只写不读，留着会让人以为脏是靠它比对出来的。
   let largeDirty = false
@@ -178,8 +181,7 @@ export function createLargeDocument({ contentEl, getSourceText, onDirty, onScrol
 
   /** 大文件模式的常驻提示条（复用既有提示条外观，不新增视觉语言）。 */
   function showLargeFileBar(): void {
-    clearLargeFileBar()
-    const bar = document.createElement('div')
+    bar = document.createElement('div')
     bar.className = 'recover-bar large-file-bar'
     bar.setAttribute('role', 'status')
     const text = document.createElement('span')
@@ -192,14 +194,12 @@ export function createLargeDocument({ contentEl, getSourceText, onDirty, onScrol
     document.body.appendChild(bar)
   }
 
-  function clearLargeFileBar(): void {
-    document.querySelector('.large-file-bar')?.remove()
-  }
-
   /** 大文件的可编辑载体：整篇裸 CM6 铺满正文区，自己滚动（视口虚拟化）。
    * 不挂结构键——没有块可拆合，Enter 就是普通换行。
    */
   function mountLargeDocument(): void {
+    contentEl.classList.add('large-doc')
+    document.documentElement.classList.add('large-file')
     const host = document.createElement('div')
     host.className = 'large-doc-host'
     contentEl.appendChild(host)
@@ -231,15 +231,8 @@ export function createLargeDocument({ contentEl, getSourceText, onDirty, onScrol
       },
     )
     // CM 自己滚动：#content 不再是滚动容器，顶栏分隔影与阅读位置跟着它的滚动容器走。
-    const scroller = largeCm.view.scrollDOM
-    scroller.addEventListener(
-      'scroll',
-      () => {
-        document.getElementById('titlebar')?.classList.toggle('scrolled', scroller.scrollTop > 4)
-        onScroll()
-      },
-      { passive: true },
-    )
+    unbindScroll = bindDocumentScroll(largeCm.view, onScroll)
+    showLargeFileBar()
     beginWordCount()
   }
 
@@ -266,13 +259,21 @@ export function createLargeDocument({ contentEl, getSourceText, onDirty, onScrol
   function destroy(): void {
     cancelWordScan?.()
     cancelWordScan = null
+    unbindScroll?.()
+    unbindScroll = null
+    if (largeCm) closeSelectionBubble()
     largeCm?.destroy()
     largeCm = null
     body.reset('')
-  }
-
-  function deactivate(): void {
+    contentEl.querySelector(':scope > .large-doc-host')?.remove()
+    contentEl.classList.remove('large-doc')
+    document.documentElement.classList.remove('large-file')
+    bar?.remove()
+    bar = null
     largeMode = false
+    largeDirty = false
+    largeBytes = largeTotalLines = 0
+    largeWords = null
   }
 
   function saveText(): string {
@@ -290,11 +291,8 @@ export function createLargeDocument({ contentEl, getSourceText, onDirty, onScrol
     overBlockBudget,
     beginWordCount,
     destroy,
-    deactivate,
     markSaved,
     mountLargeDocument,
-    showLargeFileBar,
-    clearLargeFileBar,
     largeText,
     saveText,
     isActive: () => largeMode,

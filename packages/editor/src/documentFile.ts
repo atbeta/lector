@@ -1,5 +1,6 @@
-import { applyEncoding } from '@lector/core'
-import { acceptSave, type DocumentSession, type DocumentVersion, type SaveSnapshot } from './documentSession.ts'
+import { applyEncoding, createSourceDocument } from '@lector/core'
+import type { DocumentSurface } from './documentSurface.ts'
+import { acceptSave, documentVersion, type DocumentSession, type DocumentVersion } from './documentSession.ts'
 
 /** 文件操作跨越异步边界，只保留值快照，不把正文、块表或可变会话交给文件层。 */
 export interface FileState extends DocumentVersion {
@@ -39,18 +40,23 @@ export interface FileDocument {
   onContentChange(listener: () => void): () => void
 }
 
-interface FileDocumentDeps extends Pick<FileDocument,
-  'loadSession' | 'resetDocument' | 'restoreDraft' | 'onContentChange'> {
+interface FileDocumentDeps extends Pick<FileDocument, 'loadSession' | 'resetDocument' | 'onContentChange'> {
   session: DocumentSession
-  canRecover(): boolean
-  draftText(): string
-  captureSave(): SaveSnapshot
-  onSaved(snapshot: SaveSnapshot, pathChanged: boolean): void
+  surface(): Pick<DocumentSurface, 'kind' | 'saveText' | 'captureSave' | 'markSaved' | 'restoreWhole'>
+  finalizeFocused(): void
+  onSaved(pathChanged: boolean): void
   onStatus(): void
 }
 
 export function createFileDocument(deps: FileDocumentDeps): FileDocument {
-  const { session, loadSession, resetDocument, restoreDraft, onContentChange } = deps
+  const { session, loadSession, resetDocument, onContentChange, surface } = deps
+
+  let savingOwner: symbol | null = null
+
+  function draftSurface() {
+    const active = surface()
+    return active.kind === 'large' ? null : active
+  }
 
   function state(): FileState {
     const { sessionId, revision, baselineId, source, dirty, saving } = session
@@ -58,32 +64,52 @@ export function createFileDocument(deps: FileDocumentDeps): FileDocument {
       sessionId, revision, baselineId, dirty, saving,
       path: source?.path ?? null,
       mtimeMs: source?.mtimeMs ?? 0,
-      canRecover: source !== null && deps.canRecover(),
+      canRecover: source !== null && draftSurface() !== null,
     }
   }
 
   return {
-    state, loadSession, resetDocument, restoreDraft, onContentChange,
+    state, loadSession, resetDocument, onContentChange,
     captureDraft() {
-      if (!session.source || !deps.canRecover()) return null
-      return applyEncoding(session.source, deps.draftText())
+      const active = draftSurface()
+      if (!session.source || !active) return null
+      // 定时草稿只读正文，不结算焦点，也不触碰选区。
+      return applyEncoding(session.source, active.saveText())
+    },
+    restoreDraft(raw) {
+      const { source, dirty } = session
+      const active = draftSurface()
+      if (!source || dirty || !active) return false
+      // 只换正文，保留路径、磁盘基线与编码。混合行尾文件保留草稿里的实际行尾。
+      const draft = createSourceDocument(source.path, raw, source.mtimeMs)
+      return active.restoreWhole(source.newline === 'mixed' ? raw.slice(draft.hasBom ? 1 : 0) : draft.text)
     },
     captureSave() {
-      const { source, baselineId } = session
+      const { source, baselineId, sessionId } = session
       if (!source) return null
-      const snapshot = deps.captureSave()
+      if (surface().kind === 'blocks') deps.finalizeFocused()
+      // 结算聚焦块时会同步通知视图。重开或更新基线后，不能把新正文写到旧路径。
+      if (session.sessionId !== sessionId || session.baselineId !== baselineId) return null
+      const snapshot = surface().captureSave(documentVersion(session))
+      const owner = Symbol()
       return {
         content: applyEncoding(source, snapshot.text),
         path: source.path,
         mtimeMs: source.mtimeMs,
         setSaving(saving) {
           if (session.sessionId !== snapshot.sessionId) return
+          // 提交成功会推进基线。结束通知仍属于本次写盘，不能清掉后续写盘的状态。
+          if (saving ? session.baselineId !== baselineId : savingOwner !== owner) return
+          savingOwner = saving ? owner : null
           session.saving = saving
           deps.onStatus()
         },
         commit(path, mtimeMs) {
           if (session.baselineId !== baselineId || !acceptSave(session, snapshot, path, mtimeMs)) return 'stale'
-          deps.onSaved(snapshot, path !== source.path)
+          // 写盘期间可以切档。回执交给当前承载，基线始终使用实际写出的快照。
+          surface().markSaved(snapshot)
+          deps.onSaved(path !== source.path)
+          if (session.sessionId !== sessionId) return 'stale'
           return session.dirty ? 'dirty' : 'clean'
         },
       }

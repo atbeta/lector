@@ -1,16 +1,18 @@
 import { expect, test } from 'bun:test'
 import { createSourceDocument } from '@lector/core'
 import { createFileDocument, sameBaseline, sameFileVersion, type FileState } from '../src/documentFile.ts'
-import { createDocumentSession, documentVersion, resetSession } from '../src/documentSession.ts'
+import { createDocumentSession, resetSession } from '../src/documentSession.ts'
 import { createDocumentSave } from '../src/documentSave.ts'
+import type { SurfaceKind } from '../src/documentSurface.ts'
 
-function fixture() {
+function fixture(hooks: { finalize?(): void; saved?(): void } = {}) {
   const session = createDocumentSession()
   const statuses: FileState[] = []
   let text = ''
   let captures = 0
   let drafts = 0
-  let large = false
+  let kind: SurfaceKind = 'blocks'
+  const calls: string[] = []
   const doc = createFileDocument({
     session,
     loadSession(path, raw, mtimeMs = 0) {
@@ -19,23 +21,41 @@ function fixture() {
       text = source.text
     },
     resetDocument: () => resetSession(session, null),
-    captureSave() {
-      captures++
-      return { ...documentVersion(session), text }
+    surface: () => ({
+      kind,
+      captureSave(version) {
+        captures++
+        calls.push('capture ' + kind)
+        return { ...version, text }
+      },
+      markSaved(snapshot) {
+        calls.push('saved ' + kind)
+        session.dirty = text !== snapshot.text
+      },
+      saveText() { drafts++; return text },
+      restoreWhole(raw) {
+        text = raw
+        session.dirty = raw !== session.source?.text
+        return true
+      },
+    }),
+    finalizeFocused() {
+      calls.push('finalize')
+      hooks.finalize?.()
     },
-    onSaved(snapshot) { session.dirty = text !== snapshot.text },
+    onSaved(changed) {
+      if (changed) calls.push('path')
+      hooks.saved?.()
+    },
     onStatus() { statuses.push(doc.state()) },
-    canRecover: () => !large,
-    draftText() { drafts++; return text },
-    restoreDraft: () => false,
     onContentChange: () => () => {},
   })
   doc.loadSession('/test.md', '\uFEFFdisk\r\n', 1)
   return {
-    doc, statuses,
+    doc, statuses, calls,
     edit(next: string) { text = next; session.dirty = true; session.revision++ },
     counts: () => [captures, drafts],
-    useLarge: () => { large = true },
+    switchTo: (next: SurfaceKind) => { kind = next },
   }
 }
 
@@ -57,13 +77,13 @@ test('文件状态是独立的值快照，正文修订与磁盘基线分别比�
 })
 
 test('草稿与保存编码一致，读草稿不触发存盘准备，大文件不取草稿正文', () => {
-  const { doc, edit, useLarge, counts } = fixture()
+  const { doc, edit, switchTo, counts } = fixture()
   edit('next\n')
   const draft = doc.captureDraft()
   expect(draft).toBe('\uFEFFnext\r\n')
   expect(counts()).toEqual([0, 1])
   expect(doc.captureSave()!.content).toBe(draft!)
-  useLarge()
+  switchTo('large')
   expect(doc.state().canRecover).toBe(false)
   expect(doc.captureDraft()).toBeNull()
   expect(counts()).toEqual([1, 1])
@@ -124,4 +144,72 @@ test('换绑结束后才取保存快照，保存状态结束时已提交新的�
   expect(await saving).toBe(true)
   expect(writes).toEqual(['\uFEFFafter\r\n'])
   expect(statuses.map(s => [s.saving, s.dirty, s.mtimeMs])).toEqual([[true, true, 1], [false, false, 8]])
+})
+
+test('取快照时才结算聚焦块，保存回执交给切档后的承载', () => {
+  const { doc, calls, edit, switchTo } = fixture()
+  edit('sent')
+  doc.captureDraft()
+  expect(calls).toEqual([])
+  const first = doc.captureSave()!
+  switchTo('source')
+  edit('later')
+  expect(first.commit('/new.md', 2)).toBe('dirty')
+  const second = doc.captureSave()!
+  switchTo('blocks')
+  expect(second.commit('/new.md', 3)).toBe('clean')
+  expect(calls).toEqual(['finalize', 'capture blocks', 'saved source', 'path', 'capture source', 'saved blocks'])
+})
+
+test('结算焦点时重开同路径或采纳外部版本，放弃本次保存', () => {
+  const reopened = fixture({ finalize: () => reopened.doc.loadSession('/test.md', 'new', 1) })
+  expect(reopened.doc.captureSave()).toBeNull()
+  expect(reopened.doc.captureDraft()).toBe('new')
+  const updated = fixture({ finalize: () => updated.doc.acceptDiskMtime(2) })
+  expect(updated.doc.captureSave()).toBeNull()
+  expect(updated.doc.state().mtimeMs).toBe(2)
+})
+
+test('保存完成通知中重开文档，旧回执不能让文件层继续切换新会话的路径', () => {
+  const { doc } = fixture({ saved: () => doc.loadSession('/next.md', '新文档', 3) })
+  const snapshot = doc.captureSave()!
+  snapshot.setSaving(true)
+  expect(snapshot.commit('/other.md', 2)).toBe('stale')
+  snapshot.setSaving(false)
+  expect(doc.state()).toMatchObject({ path: '/next.md', mtimeMs: 3, saving: false, dirty: false })
+  expect(doc.captureDraft()).toBe('新文档')
+})
+
+test('同一会话内旧的保存状态通知不能覆盖另一笔写盘', () => {
+  const { doc, statuses } = fixture()
+  const first = doc.captureSave()!
+  first.setSaving(true)
+  expect(first.commit('/test.md', 2)).toBe('clean')
+  first.setSaving(false)
+  const next = doc.captureSave()!
+  next.setSaving(true)
+  first.setSaving(false)
+  expect(doc.state().saving).toBe(true)
+  next.setSaving(false)
+  first.setSaving(true)
+  expect(doc.state().saving).toBe(false)
+  expect(statuses.map(s => s.saving)).toEqual([true, false, true, false])
+})
+
+test('草稿恢复沿用磁盘编码，不覆盖本地修改，也不写入大文件或空会话', () => {
+  const { doc, switchTo } = fixture()
+  expect(doc.restoreDraft('新\n正文')).toBe(true)
+  expect(doc.restoreDraft('覆盖')).toBe(false)
+  expect(doc.captureSave()!.content).toBe('\uFEFF新\r\n正文')
+  doc.loadSession('/mixed.md', '甲\r\n乙\n丙')
+  switchTo('source')
+  expect(doc.restoreDraft('\uFEFF甲\r\n乙\r\n丙')).toBe(true)
+  expect(doc.captureDraft()).toBe('甲\r\n乙\r\n丙')
+  doc.loadSession('/large.md', '原文')
+  switchTo('large')
+  expect(doc.restoreDraft('覆盖')).toBe(false)
+  expect(doc.captureSave()!.content).toBe('原文')
+  doc.resetDocument()
+  switchTo('blocks')
+  expect(doc.restoreDraft('覆盖')).toBe(false)
 })

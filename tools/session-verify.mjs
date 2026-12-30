@@ -34,7 +34,9 @@ async function probeStartup(page) {
     ['readingPositionController', 'createReadingPositionController', '[deps.getPath() ?? null, !!deps.getScroller()]'],
   ]
   for (const [module, factory, read] of probes) {
-    await page.route('**/src/' + module + '.ts', route => {
+    // 复用开发服务器时 Vite 会给更新过的模块加时间戳，探针自身导入的原模块必须放行。
+    const target = url => url.pathname === '/src/' + module + '.ts' && !url.searchParams.has('startup-probe')
+    await page.route(target, route => {
       const original = './' + module + '.ts?startup-probe'
       return route.fulfill({
         contentType: 'text/javascript',
@@ -119,6 +121,149 @@ await verify('编辑器可独立切档，订阅随实例隔离，退订后不再
     blank: ['edit', false, false, false], latestDirty: false, detached: true,
     after: ['source', true, 'read'],
   })
+})
+
+await verify('重置编辑器释放所有正文节点和大文件统计，空态不再被迟到的绘制覆盖', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, contentEl, setMode } = window.__it
+    const counts = []
+    for (const mode of ['edit', 'source', 'large']) {
+      editor.file.loadSession('/review/a.md', '旧正文', 1, mode === 'large' ? 22_000_000 : undefined)
+      if (mode !== 'large') await setMode(mode)
+      await editor.render()
+      const drawing = editor.render()
+      editor.file.resetDocument()
+      counts.push(contentEl.childElementCount)
+      contentEl.textContent = '空态'
+      await drawing
+      await editor.render()
+      counts.push(contentEl.textContent)
+    }
+    return [counts, editor.getLargeInfo(), editor.file.state().path, !!document.querySelector('.large-file-bar')]
+  })
+  assert.deepEqual(result, [[0, '空态', 0, '空态', 0, '空态'], { bytes: 0, totalLines: 0, words: null }, null, false])
+})
+
+await verify('已卸载的源码和大文件滚动容器不能再触发新文件的阅读位置记录', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, setMode } = window.__it
+    let records = 0
+    const detach = editor.subscribeView({
+      onModeChange() {}, onDirty() {}, refreshOutline() {}, resetOutline() {}, renderOutline() {},
+      restoreReadingPosition() {}, scheduleRecordPosition() { records++ }, onStatus() {},
+    })
+    editor.file.loadSession('/review/a.md', '甲')
+    await setMode('source')
+    const first = editor.activeScroller()
+    first.dispatchEvent(new Event('scroll'))
+    await setMode('edit')
+    editor.file.loadSession('/review/b.md', '乙', 1, 22_000_000)
+    const second = editor.activeScroller()
+    second.dispatchEvent(new Event('scroll'))
+    editor.file.loadSession('/review/c.md', '丙')
+    const before = records
+    for (const old of [first, second]) old.dispatchEvent(new Event('scroll'))
+    detach()
+    return [before, records]
+  })
+  assert.deepEqual(result, [2, 2])
+})
+
+await verify('源码档恢复混合行尾草稿时，变更通知与随后保存读到同一份原文', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, setMode } = window.__it
+    editor.file.loadSession('/review/mixed.md', '\uFEFF甲\r\n乙\n丙')
+    await setMode('source')
+    const events = []
+    const detach = editor.file.onContentChange(() => events.push(editor.file.captureDraft()))
+    const restored = editor.file.restoreDraft('\uFEFF修改\n乙\r\n丙')
+    detach()
+    const saved = editor.file.captureSave().content
+    await setMode('edit')
+    return [restored, events, saved, editor.file.captureDraft()]
+  })
+  const draft = '\uFEFF修改\n乙\r\n丙'
+  assert.deepEqual(result, [true, [draft], draft, draft])
+})
+
+await verify('恢复阅读位置时重开同路径，旧首屏不能接着向新会话追加尾部', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor } = window.__it
+    const path = '/review/reopen.md'
+    const detach = editor.subscribeView({
+      onModeChange() {}, onDirty() {}, refreshOutline() {}, resetOutline() {}, renderOutline() {},
+      scheduleRecordPosition() {}, onStatus() {},
+      restoreReadingPosition() {
+        detach()
+        editor.file.loadSession(path, '新正文')
+      },
+    })
+    editor.file.loadSession(path, ('旧'.repeat(300) + '\n\n').repeat(400))
+    await editor.render()
+    editor.operations.appendImageParagraph('![](a.png)')
+    const saved = editor.file.captureSave().content
+    return [saved.includes('旧'), saved.startsWith('新正文'), saved.endsWith('![](a.png)')]
+  })
+  assert.deepEqual(result, [false, true, true])
+})
+
+await verify('同路径重开与更换滚动容器后，旧阅读位置任务不能覆盖当前视图', async page => {
+  const result = await page.evaluate(async () => {
+    const { createReadingPositionController } = await import('/src/readingPositionController.ts')
+    const path = '/review/position.md'
+    const key = 'lector-positions'
+    localStorage.setItem(key, JSON.stringify({ [path]: { top: 300, length: 1000, at: 1 } }))
+    const scroller = () => {
+      const el = document.createElement('div')
+      Object.defineProperty(el, 'scrollTop', { value: 0, writable: true })
+      Object.defineProperty(el, 'scrollHeight', { value: 2000 })
+      return el
+    }
+    let current = scroller()
+    let restored = 0
+    const positions = createReadingPositionController({
+      getPath: () => path, getScroller: () => current, onRestore: () => restored++,
+    })
+    positions.restoreReadingPosition()
+    positions.restoreReadingPosition()
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    positions.scheduleRecordPosition()
+    current = scroller()
+    await new Promise(resolve => setTimeout(resolve, 450))
+    return [restored, JSON.parse(localStorage.getItem(key))[path]?.top]
+  })
+  assert.deepEqual(result, [1, 300])
+})
+
+await verify('结算块内输入时重开文件，保存和切档不再继续使用旧会话', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, setMode, contentEl } = window.__it
+    let mounted
+    async function setup() {
+      editor.file.loadSession('/old.md', '旧文件')
+      await setMode('edit')
+      await editor.render()
+      editor.focusBlock(editor.getSession().blocks[0].id)
+      const detach = editor.subscribeView({
+        onModeChange() {}, refreshOutline() {}, resetOutline() {}, renderOutline() {},
+        restoreReadingPosition() {}, scheduleRecordPosition() {}, onStatus() {},
+        onDirty() {
+          detach()
+          editor.file.loadSession('/new.md', '新文件')
+          mounted = editor.getCmView()
+          editor.insertImageMarkdownAtCaret('插入')
+        },
+      })
+    }
+    await setup()
+    const skip = editor.file.captureSave() === null
+    await setup()
+    await setMode('source')
+    const undo = editor.undo()
+    return [skip, mounted === editor.getCmView(), editor.file.state().path, contentEl.querySelectorAll('.source-doc-host').length,
+      undo, editor.allRawText()]
+  })
+  assert.deepEqual(result, [true, true, '/new.md', 1, true, '新文件'])
 })
 
 await verify('长文连续重画后切源码档，原样切回只恢复一次尾部解析', async page => {

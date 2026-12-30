@@ -194,7 +194,7 @@ export function createBlockRenderer(host: BlockRenderHost) {
 
   /** 换文档时连同被源码档摘下的预览也一起释放。 */
   function reset(): void {
-    cancelRender()
+    detach()
     for (const block of session.blocks) {
       if (block.kind !== 'code') continue
       const el = blocksEl.get(block.id)

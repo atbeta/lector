@@ -1,6 +1,7 @@
 import { EditorView } from '@codemirror/view'
 import { Transaction } from '@codemirror/state'
 import type { EditorState, Text } from '@codemirror/state'
+import { bindDocumentScroll } from './documentSurface.ts'
 import { mountEditor, type CmHandle } from './cm.ts'
 import { toCmText, WholeDocumentText } from './sourceText.ts'
 import type { FindMatch } from './findMatch.ts'
@@ -38,7 +39,9 @@ export function createSourceEditor({
   onRedoFallback,
 }: SourceDocumentDeps) {
   const body = new WholeDocumentText()
+  let unbindScroll: (() => void) | null = null
   let cm: CmHandle | null = null
+  let replacement: string | null = null
   /** 挂上编辑器时的全文。没改过离开源码档就不必重解析块。 */
   let loaded = ''
   /** 磁盘上的正文（CM 口径）。判脏和写回都以它为基准。 */
@@ -89,7 +92,11 @@ export function createSourceEditor({
         onUndoFallback,
         onRedoFallback,
         onDocChanged: (changes) => {
-          body.update(changes)
+          // dispatch 会同步通知草稿订阅者。整篇恢复时，先切到快照自己的行尾映射。
+          if (replacement !== null) {
+            body.reset(replacement)
+            replacement = null
+          } else body.update(changes)
           onDocChanged()
         },
         onSelectionChange: (sel) => {
@@ -101,15 +108,7 @@ export function createSourceEditor({
         },
       },
     )
-    const scroller = cm.view.scrollDOM
-    scroller.addEventListener(
-      'scroll',
-      () => {
-        document.getElementById('titlebar')?.classList.toggle('scrolled', scroller.scrollTop > 4)
-        onScroll()
-      },
-      { passive: true },
-    )
+    unbindScroll = bindDocumentScroll(cm.view, onScroll)
     cm.view.focus()
   }
 
@@ -126,11 +125,15 @@ export function createSourceEditor({
   function replaceAll(raw: string): void {
     if (!cm) return
     const view = cm.view
-    view.dispatch({
-      changes: { from: 0, to: view.state.doc.length, insert: raw.replace(/\r\n?/g, '\n') },
-      annotations: Transaction.addToHistory.of(false),
-    })
-    body.reset(raw)
+    replacement = raw
+    try {
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: raw.replace(/\r\n?/g, '\n') },
+        annotations: Transaction.addToHistory.of(false),
+      })
+    } finally {
+      replacement = null
+    }
   }
 
   /** 挂载时的原文，带原行尾。离开时用它判断能否继续沿用块表。 */
@@ -191,6 +194,9 @@ export function createSourceEditor({
     // （正文被别人改过却接回旧历史，撤销会跳到不存在的文本上）。
     if (keepHistory && cm) savedState = cm.view.state
     else if (!keepHistory) savedState = null
+    unbindScroll?.()
+    unbindScroll = null
+    if (cm) closeSelectionBubble()
     cm?.destroy()
     cm = null
     body.reset('')

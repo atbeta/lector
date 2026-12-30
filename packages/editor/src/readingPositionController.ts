@@ -13,7 +13,6 @@ interface ReadingPositionDeps {
 }
 
 export function createReadingPositionController({ getPath, getScroller, onRestore }: ReadingPositionDeps) {
-  /** 取文件名：Windows 路径是反斜杠，只 split('/') 会把整条路径留在标题上。 */
   // ── 阅读位置记忆 ──
   // 阅读器的刚需：长文档关掉再打开不该回到顶部。
   // 存 localStorage 而不是设置里：这是每次滚动都在变的会话状态，不属于用户配置。
@@ -36,11 +35,15 @@ export function createReadingPositionController({ getPath, getScroller, onRestor
   }
 
   let positions: PositionMap = loadPositions()
-  let restoreTimer: number | null = null
-
+  let recordTimer: number | null = null
+  let generation = 0
 
   /** 取回并应用上次的阅读位置。只在有记录且位置仍合理时滚动。 */
   function restoreReadingPosition(): void {
+    // 同路径重开可以复用块滚动容器。每次加载都使上轮的恢复和防抖写入失效。
+    const ticket = ++generation
+    if (recordTimer !== null) window.clearTimeout(recordTimer)
+    recordTimer = null
     const path = getPath()
     if (!path) return
     const scroller = getScroller()
@@ -85,7 +88,7 @@ export function createReadingPositionController({ getPath, getScroller, onRestor
     listen()
     const tryRestore = () => {
       unlisten()
-      if (scrolled || getPath() !== path) return
+      if (scrolled || ticket !== generation || getPath() !== path || getScroller() !== scroller) return
       if (scroller.scrollHeight < top + scroller.clientHeight && performance.now() - startedAt < 12000) {
         listen()
         window.setTimeout(tryRestore, 50)
@@ -107,13 +110,13 @@ export function createReadingPositionController({ getPath, getScroller, onRestor
    * 所以这里不按比例换算（换算反而会把位置算丢）。
    */
   function scheduleRecordPosition(): void {
-    if (restoreTimer !== null) window.clearTimeout(restoreTimer)
-    restoreTimer = window.setTimeout(() => {
-      restoreTimer = null
-      const path = getPath()
-      if (!path) return
-      const scroller = getScroller()
-      if (!scroller) return
+    if (recordTimer !== null) window.clearTimeout(recordTimer)
+    const path = getPath()
+    const scroller = getScroller()
+    if (!path || !scroller) return
+    recordTimer = window.setTimeout(() => {
+      recordTimer = null
+      if (getPath() !== path || getScroller() !== scroller) return
       positions = recordPosition(positions, path, scroller.scrollTop, scroller.scrollHeight)
       savePositions(positions)
     }, 400)

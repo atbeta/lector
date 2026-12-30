@@ -4,13 +4,17 @@ IR 视图：未聚焦块自绘预览 DOM，聚焦块挂裸 CodeMirror 6 编该�
 
 ## 编辑器与文件操作
 
-- `documentEditor.ts` 协调文档会话和视图切换。块档、源码档和大文件档的正文读写统一走 `DocumentSurface`。
+- `documentEditor.ts` 装配编辑器，选择当前的 `DocumentSurface`，发布正文变更和视图通知。
+- `documentLifecycle.ts` 负责打开、重载和关闭。打开时先按大小和首屏密度决定是否使用大文件档。长文的尾部解析任务在通知视图前就交给当前会话，避免视图回调重开文档后，旧任务才开始运行。
+- `documentModes.ts` 负责切档时交接正文、历史和块表。进入源码档时分别传入当前正文和磁盘原文。离开前先取得保留原行尾的快照，只有正文变化时才重建块表。关闭文件时直接释放旧视图和历史。
 - `documentFile.ts` 提供 `editor.file`。文件层通过 `state()` 读取值快照，通过 `captureSave()` 获取已还原 BOM 和行尾的内容。写盘成功后调用同一快照的 `commit()`，让编辑器更新基线。返回 `dirty` 表示还有未保存的后续编辑，`stale` 表示回执已失效。
 - `fileController.ts` 协调打开、重载、离开确认和窗口绑定。`documentSave.ts` 串行写盘，`recoveryController.ts` 通过 `captureDraft()` 获取草稿，`fileView.ts` 更新窗口标题、空态和外部修改提示。
 
 等待异步结果时，先用 `sameBaseline` 检查会话和磁盘基线。即使路径和时间戳相同，重开或保存也会使旧读取失效。替换正文前再检查正文修订号，或直接用 `sameFileVersion` 检查三者。用户选择保留本地改动时，只有磁盘基线变化，仍要保留待写入的草稿。
 
-在仓库根目录执行 `bun test packages/editor/test/documentFile.test.ts` 验证接口契约，执行 `bun run verify:ui -- --strict --session-only` 验证真实编辑器和草稿流程。
+保存前结算聚焦块，定时草稿只读正文。写盘期间允许切档，回执由当前承载对照实际写出的快照更新基线。每次写盘只能结束自己的保存状态。
+
+在仓库根目录执行 `bun test packages/editor/test/documentLifecycle.test.ts packages/editor/test/documentFile.test.ts` 验证加载、切档和保存，执行 `bun run verify:ui -- --strict --session-only` 验证真实编辑器和草稿流程。
 
 ## 正文读写与块内编辑
 
@@ -22,7 +26,7 @@ IR 视图：未聚焦块自绘预览 DOM，聚焦块挂裸 CodeMirror 6 编该�
 
 ## 块表和磁盘基线
 
-- `blockTable.ts` 负责首屏建表与整篇重解析。只有原文和类型都相同的首尾块可沿用旧 id。重建后，`documentEditor.ts` 依据返回的 id 集合清理预览缓存和块内历史。
+- `blockTable.ts` 负责首屏建表与整篇重解析。只有原文和类型都相同的首尾块可沿用旧 id。重建后，`documentModes.ts` 依据返回的 id 集合清理预览缓存和块内历史。
 - `documentSession.ts` 校验保存回执并记录磁盘版本。`blockBaseline.ts` 用实际写出的快照更新各块基线。写盘期间继续编辑时，当前正文保持不变。
 - 块表顺序和 id 都与保存快照一致时，逐块判脏。结构有变化时，先比总长度，长度相同再逐片对照磁盘原文。撤销回磁盘内容后按当前块表重新建立干净基线。源码档由整篇 CM 独立判脏。
 
@@ -40,7 +44,7 @@ IR 视图：未聚焦块自绘预览 DOM，聚焦块挂裸 CodeMirror 6 编该�
 
 - `progressiveParse.ts` 维护分片进度、占位原文和各块的磁盘基线。结构编辑前用 `flush()` 同步排空剩余片段，避免在过期的切片边界上插入新块。
 - `blockRenderer.ts` 管理块元素、绘制缓存、屏外占位和布局测量。普通时间片只追加尾部，文末定义引发的中段替换按块表顺序重新对齐 DOM。
-- `documentEditor.ts` 协调切档和换文档。绘制开始时暂停解析，最后一轮屏外占位挂完才能恢复。切到源码档时用 `detach()` 保留预览，原文未改就接着解析。重建块表或换文档时取消旧解析任务。
+- `documentModes.ts` 在绘制开始时暂停解析，最后一轮屏外占位挂完才能恢复。切到源码档时用 `detach()` 保留预览，原文未改就接着解析。重建块表或换文档时取消旧解析任务。
 
 执行 `bun test packages/editor/test/progressiveParse.test.ts` 可独立验证调度。浏览器会话测试另行检查长文的块顺序、存盘字节和跨文档焦点。
 
