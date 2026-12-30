@@ -1,27 +1,19 @@
-import {
-  createSourceDocument,
-  serialize,
-  definitionsFromBlocks,
-  markMdastFresh,
-  markMdastStale,
-  type BlockView,
-  type DefinitionSet,
-} from '@lector/core'
+import { createSourceDocument } from '@lector/core'
 import type { EditorView } from '@codemirror/view'
 import { createEditorHistory } from './editorHistory.ts'
 import { createFocusedBlock } from './focusedBlock.ts'
 import { setCurrentMdPath } from './asset.ts'
 import { findBar, closeFindBar, refreshFindBar } from './findBar.ts'
-import { replaceFind } from './findMatch.ts'
 import { showToast } from './feedback.ts'
 import { outlineNeedsRefresh } from './outlineModel.ts'
 import { createBlockRenderer } from './blockRenderer.ts'
 import { createProgressiveParse } from './progressiveParse.ts'
 import type { PreviewSettings } from './blockPaint.ts'
 import { previewSettings } from './previewSettings.ts'
-import { mdastForEditedBlock, mdastNeedsReparse, parsedSource } from './mdastSync.ts'
+import { createBlockSurface } from './blockSurface.ts'
+import { createBlockText } from './blockText.ts'
 import { createFileDocument, type FileDocument } from './documentFile.ts'
-import { captureBlockSave, rebaseBlocks, refreshBlockDirty } from './blockBaseline.ts'
+import { rebaseBlocks } from './blockBaseline.ts'
 import { openBlockTable, rebuildBlockTable } from './blockTable.ts'
 import { t } from './i18n.ts'
 import {
@@ -94,12 +86,8 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     contentListeners.add(listener)
     return () => contentListeners.delete(listener)
   }
-  /**
-   * 每块 mdast 是从哪段原文解析的。
-   * dirty 不能当这个信号：改完又改回磁盘原文时 dirty 是 false，树还是中间那一版。
-   */
-  const parsedRaw = new Map<string, string>()
 
+  const blockText = createBlockText(session)
   const large = createLargeDocument({
     contentEl,
     getSourceText: () => session.source?.text ?? '',
@@ -127,7 +115,6 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     session, contentEl, getViewMode, blocksMounted,
     mountFocused: (el, host, block) => focus.mountFocused(el, host, block),
     settings: previewSettings(),
-    onForget: id => parsedRaw.delete(id),
     onShellsDone: () => notifyView('renderOutline'),
   })
 
@@ -147,7 +134,7 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
   })
 
   const operations = createBlockOperations({
-    session,
+    session, text: blockText,
     markDirty: () => markDirty(),
     render: () => render(),
     focusBlock: (id, intent) => focus.focusBlock(id, intent),
@@ -157,7 +144,6 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     onUndo: (label) => showToast(label),
     // 拆块 / 插图会往块表里塞 end 为 0 的新块。解析没完时先排空，避免把占位块的尾巴算成整篇。
     beforeStructuralEdit: parsing.flush,
-    getDefinitions: () => sessionDefs(),
     // 切档撤销的落点：把整篇换成给定正文。当前在哪一档就走哪一档的承载。
     replaceWholeDocument: (raw) => restoreWholeDocument(raw),
     // 重做基线的正文口径：与「保存会写什么」同源（见 documentSurface 的注释）。
@@ -176,7 +162,17 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
 
   const focus = createFocusedBlock({
     session, renderer, operations, history, blocksMounted,
-    syncBlockText, finalizeBlock, markDirty, render,
+    markDirty, render,
+    syncBlockText(block, raw) {
+      blockText.syncInput(block, raw)
+      // 当前输入已经在 CM 内显示，预览设置变化时无需重挂。
+      renderer.remember(block)
+      markDirty({ fromTyping: true, kind: block.kind })
+    },
+    finalizeBlock(block) {
+      blockText.finalize(block)
+      refreshDirty()
+    },
   })
 
   // ── 正文的三种承载（见 documentSurface.ts）──
@@ -184,71 +180,16 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
   // large.isActive() 各写各的分支——0.39.x 那批 bug 全是「某个功能忘了
   // 一个承载」。剩下的 isActive() 只属于承载自己的生命周期（挂载/卸载）。
 
-  /** 块档承载：正文是块表，编辑面是聚焦块的 CM。 */
-  const blockSurface: DocumentSurface = {
-    kind: 'blocks',
-    text: () => session.blocks.map((b) => b.raw).join(''),
-    saveText: () => serialize(session.blocks),
-    isDirty: () => refreshBlockDirty(session),
-    captureSave: version => captureBlockSave(session, version),
-    markSaved: (snapshot) => rebaseBlocks(session, snapshot),
-    wholeView: () => null,
-    scroller: () => contentEl,
-    insertAtCaret: (md) => {
-      const view = focus.getView()
-      if (view) {
-        const pos = view.state.selection.main.head
-        view.dispatch({
-          changes: { from: pos, insert: md },
-          selection: { anchor: pos + md.length },
-        })
-        return
-      }
-      operations.appendImageParagraph(md)
-    },
-    replaceText: (find, replacement) => {
-      const view = focus.getView()
-      if (view) {
-        const at = view.state.doc.toString().indexOf(find)
-        if (at >= 0) {
-          view.dispatch({ changes: { from: at, to: at + find.length, insert: replacement } })
-          return true
-        }
-      }
-      const block = session.blocks.find((b) => b.raw.includes(find))
-      if (!block) return false
-      operations.setBlockRaw(block, block.raw.replace(find, replacement))
-      void render()
-      return true
-    },
-    findTarget: () => ({
-      getBlocks: () => session.blocks,
-      replaceInBlock: (id, from, to, all, opts) => {
-        const b = session.blocks.find((x) => x.id === id)
-        if (!b) return
-        // 统一替换器：与计数、高亮共用同一套匹配规则（字符串 / 全词 / 正则）
-        b.raw = replaceFind(b.raw, from, to, opts, all)
-        b.dirty = b.raw !== session.originals.get(id)
-        reparseBlock(b, b.raw)
-        focus.invalidate(id)
-        markDirty()
-        render()
-      },
-      // 瞬时跳转：refresh() 会对多个命中块连续 scrollTo，smooth 动画互相
-      // 打断很乱；单次跳转长距离也要滑 1s+。与 findHighlight 同一取舍。
-      scrollTo: (id) => renderer.getElement(id)?.scrollIntoView({ behavior: 'auto', block: 'center' }),
-    }),
-    undoHistory: focus.undoHistory,
-    redoHistory: focus.redoHistory,
-    restoreWhole: (raw) => {
+  const blockSurface = createBlockSurface({
+    session, contentEl, text: blockText, focus, operations, markDirty, render,
+    flushParsing: parsing.flush,
+    scrollTo: id => renderer.getElement(id)?.scrollIntoView({ behavior: 'auto', block: 'center' }),
+    restoreBlocks(raw) {
       focus.release(false)
       renderer.detach()
       replaceBlockTable(raw)
-      markDirty()
-      void render()
-      return true
     },
-  }
+  })
 
   /** 源码档承载：正文在整篇 CM 里，块表只是切进来之前留着的旧物。 */
   const sourceSurface = createWholeDocumentSurface({
@@ -318,10 +259,6 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     document.documentElement.classList.toggle('dirty', session.dirty)
     if (reason !== 'refresh') for (const listener of contentListeners) listener()
     notifyView('onDirty')
-  }
-
-  function sessionDefs(): DefinitionSet {
-    return definitionsFromBlocks(session.blocks)
   }
 
   function loadSession(path: string, raw: string, mtimeMs = Date.now(), byteLen?: number) {
@@ -405,17 +342,16 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
   /** 源码档：拆掉块 DOM，挂上整篇 CM。块对象先留着，没改字切回去还能用。 */
   function ensureSourceView(): void {
     if (sourceEditor.isActive()) return
+    // 查找栏持有打开时的承载。切换前清掉旧高亮、延迟任务和替换入口。
+    closeFindBar()
     focus.finalizeFocused()
-    history.settleMode()
+    const text = history.settleMode()
     history.discardBlockOps()
     focus.release(true)
     parsing.pause()
     renderer.detach()
-    const text = session.dirty ? serialize(session.blocks) : (session.source?.text ?? '')
     // 判脏的基准是磁盘原文，不是刚挂上去的那份：源码档里挂的可能是块拼出来的脏文本。
     sourceEditor.mount(text, session.source?.text ?? '')
-    // 源码档这一段从挂上去的正文算起。
-    history.beginMode(text)
     notifyView('renderOutline')
   }
 
@@ -434,13 +370,12 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
   /** 离开源码档。全文没变就沿用原来的块；变了才按整篇重解析。 */
   function commitSourceView(): void {
     if (!sourceEditor.isActive() || !session.source) return
+    closeFindBar()
     // 行尾按磁盘原文还原：CM 里只有 LF，直接拿它重解析块，
     // 混合换行的文件会整篇改字节（撞产品红线）。
-    const text = sourceEditor.saveText()
+    const text = history.settleMode()
     // 保存回执可能改变混合行尾。即便 CM 的 LF 文本相同，原文变化也要重建块表。
     const changed = text !== sourceEditor.mountedText()
-    // 源码档这一段到此为止：必须在 destroy 之前结算，承载还在才取得到正文。
-    history.settleMode()
     sourceEditor.destroy(true)
     if (!changed) {
       refreshDirty()
@@ -450,8 +385,6 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
       return
     }
     replaceBlockTable(text)
-    // 块表已换：块档新一段从这份正文算起。
-    history.beginMode(text)
     // 块表换了，重算脏状态并让大纲跟上（源码档里改的标题到这里才落地）。
     refreshDirty()
   }
@@ -483,47 +416,6 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     // 暂停至当前轮绘制完成，包括分批挂载的屏外占位。
     parsing.pause()
     await renderer.render(parsing.resume)
-  }
-
-  /**
-   * 把编辑器里的文本同步回块，并立刻重算脏状态。
-   *
-   * 打字时就调用，而不是等失焦：
-   *   - 状态行的字数/小节数读的是块文本，失焦才同步等于「打字时数字不动」；
-   *   - 「保存」按钮的可用性也读脏状态——打了半屏字按钮还是灰的，会被读成没响应。
-   * 解析（mdast / kind）仍然留给失焦：那一步贵，且打字过程中没人需要新的大纲。
-   * 改 raw 之前先记住这棵树的来源，否则删回原文后就分不清树过没过期。
-   */
-  function syncBlockText(block: BlockView, text: string): void {
-    const from = parsedSource(parsedRaw, block.id, block.raw)
-    const original = session.originals.get(block.id) ?? block.raw
-    block.raw = text
-    block.dirty = text !== original
-    // 输入已在当前 CM 内显示，预览设置变化时不必再为同一次输入重挂。
-    renderer.remember(block)
-    // 删回磁盘原文时 dirty 变 false，树却还是加字那一版。状态行不能再信这棵树。
-    if (from !== text) markMdastStale(block)
-    else markMdastFresh(block)
-    markDirty({ fromTyping: true, kind: block.kind })
-  }
-
-  function reparseBlock(block: BlockView, text: string): void {
-    const next = mdastForEditedBlock(text, sessionDefs())
-    block.mdast = next.mdast
-    block.kind = next.kind
-    parsedRaw.set(block.id, text)
-    markMdastFresh(block)
-  }
-
-  function finalizeBlock(block: BlockView): void {
-    // 每笔输入都已通过 syncBlockText 同步。失焦只结算解析，不能再用 CM 的 LF
-    // 文本覆盖原文，否则光标路过一个混合行尾的块也会改动磁盘字节。
-    const text = block.raw
-    const from = parsedSource(parsedRaw, block.id, block.raw)
-    // 只在树落后于当前原文时重解析。dirty 回答不了这件事：删回磁盘原文后它是 false。
-    // 原文没变则不动，details 的 html 降级树要留在原地。
-    if (mdastNeedsReparse(from, text)) reparseBlock(block, text)
-    refreshDirty()
   }
 
   function insertImageMarkdownAtCaret(md: string) {
@@ -620,7 +512,6 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     large.destroy()
     large.deactivate()
     sourceEditor.destroy(false)
-    parsedRaw.clear()
     resetSession(session, source)
     setCurrentMdPath(source?.path ?? null)
     large.clearLargeFileBar()

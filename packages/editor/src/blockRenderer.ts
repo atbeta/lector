@@ -19,7 +19,6 @@ interface BlockRenderHost {
   getViewMode(): ViewMode
   blocksMounted(): boolean
   mountFocused(el: HTMLElement, host: HTMLElement, block: BlockView): void
-  onForget(id: string): void
   onShellsDone(): void
 }
 
@@ -177,7 +176,6 @@ export function createBlockRenderer(host: BlockRenderHost) {
     }
     lastPaint.delete(id)
     invalidateBlockIndex()
-    host.onForget(id)
   }
 
   function cancelRender(): void {

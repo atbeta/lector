@@ -90,10 +90,11 @@ export function createEditorHistory({ surface, operations, findBlock, reveal, on
   }
 
   /** 旧承载还在时结算，切档快照存的是进入该档时的原文。 */
-  function settleMode(): void {
+  function settleMode(): string {
     const now = surface().saveText()
     if (modeStart !== null && modeStart !== now) operations.pushModeSwitchUndo(modeStart)
     modeStart = now
+    return now
   }
 
   function reset(): void {

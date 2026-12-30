@@ -124,7 +124,7 @@ test('切档只为有改动的阶段记录进入时的原文', () => {
   editor.beginMode(block.raw)
   editor.settleMode()
   block.raw = '丙'
-  editor.settleMode()
+  expect(editor.settleMode()).toBe('丙')
   editor.settleMode()
   block.raw = '丁'
   editor.settleMode()

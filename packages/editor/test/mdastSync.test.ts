@@ -1,37 +1,77 @@
 import { expect, test } from 'bun:test'
-import { mdastForEditedBlock, mdastNeedsReparse, parsedSource } from '../src/mdastSync.ts'
+import { blockStats, isWhitespaceGap, parseBlocks } from '@lector/core'
+import { createBlockText } from '../src/blockText.ts'
+import { mdastForEditedBlock } from '../src/mdastSync.ts'
 
-test('原文没变就不用重解析', () => {
-  const parsed = new Map<string, string>()
-  const from = parsedSource(parsed, 'b', '原文')
-  expect(mdastNeedsReparse(from, '原文')).toBe(false)
+function fixture(raw: string) {
+  const blocks = parseBlocks(raw)
+  const originals = new Map(blocks.map(b => [b.id, b.raw]))
+  return { text: createBlockText({ blocks, originals }), block: blocks[0]! }
+}
+
+test('失焦时原文没变就复用预览树，输入后撤回也不重解析', () => {
+  const { text, block } = fixture('原文')
+  const initial = block.mdast
+  text.finalize(block)
+  expect(block.mdast).toBe(initial)
+  text.syncInput(block, '改动')
+  text.syncInput(block, '原文')
+  text.finalize(block)
+  expect(block.mdast).toBe(initial)
+  expect(block.dirty).toBe(false)
 })
 
-test('加了字再删回原文：dirty 已是 false，mdast 仍然过期', () => {
-  const parsed = new Map<string, string>()
-  const id = 'b'
-  const disk = '原文'
-  let raw = disk
-
-  // 打字前记住解析来源，再改 raw。失焦时 dirty，要重解析。
-  const addedFrom = parsedSource(parsed, id, raw)
-  raw = '原文增补'
-  const dirtyAfterAdd = raw !== disk
-  expect(dirtyAfterAdd).toBe(true)
-  expect(mdastNeedsReparse(addedFrom, raw)).toBe(true)
-  parsed.set(id, raw)
-
-  // 再删回去。记录不能被「已经改回原文的 raw」盖掉，否则会误判成不用解析。
-  const revertedFrom = parsedSource(parsed, id, raw)
-  raw = disk
-  const dirtyAfterRevert = raw !== disk
-  expect(dirtyAfterRevert).toBe(false)
-  expect(revertedFrom).toBe('原文增补')
-  expect(mdastNeedsReparse(revertedFrom, raw)).toBe(true)
+test('加字后失焦，再删回磁盘原文时统计立即更新，预览在失焦时更新', () => {
+  const { text, block } = fixture('原文')
+  text.syncInput(block, '# 原文增补')
+  expect(block.dirty).toBe(true)
+  expect(block.kind).toBe('paragraph')
+  text.finalize(block)
+  expect(block.kind).toBe('heading')
+  text.syncInput(block, '原文')
+  expect(block.dirty).toBe(false)
+  expect(blockStats(block).words).toBe(2)
+  text.finalize(block)
+  expect(block.kind).toBe('paragraph')
 })
 
-test('还没记下解析来源时必须重解析', () => {
-  expect(mdastNeedsReparse(undefined, '原文')).toBe(true)
+test('程序写入替换未结算输入后，失焦不能再用旧预览来源覆盖新树', () => {
+  const { text, block } = fixture('甲')
+  text.syncInput(block, '乙')
+  text.write(block, '# 标题')
+  const heading = block.mdast
+  text.finalize(block)
+  expect(block.mdast).toBe(heading)
+  text.syncInput(block, '甲')
+  text.finalize(block)
+  expect(block.kind).toBe('paragraph')
+  expect(block.dirty).toBe(false)
+})
+
+test('新块复用旧 id 时不会继承旧块待结算的输入', () => {
+  const { text, block } = fixture('甲')
+  text.syncInput(block, '乙')
+  const next = parseBlocks('# 标题')[0]!
+  next.id = block.id
+  const heading = next.mdast
+  text.finalize(next)
+  expect(next.mdast).toBe(heading)
+  text.syncInput(next, '甲')
+  text.finalize(next)
+  expect(next.kind).toBe('paragraph')
+  expect(next.dirty).toBe(false)
+})
+
+test('清空标题后仍可聚焦，段间空白不会变成可编辑段落', () => {
+  const blocks = parseBlocks('# 标题\n\n正文')
+  const text = createBlockText({ blocks, originals: new Map(blocks.map(b => [b.id, b.raw])) })
+  const title = blocks[0]!
+  const gap = blocks.find(isWhitespaceGap)!
+  text.syncInput(title, '')
+  text.finalize(title)
+  text.write(gap, '\n\n\n')
+  expect(title.kind).toBe('paragraph')
+  expect(isWhitespaceGap(gap)).toBe(true)
 })
 
 test('details 整段重解析仍是源码降级，内部 markdown 不拆成普通块', () => {

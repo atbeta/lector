@@ -458,6 +458,111 @@ for (const [mode, redo] of [['edit', false], ['source', false], ['edit', true], 
   })
 }
 
+await verify('图片占位跨块写回按字面量替换，路径中的美元符号原样存盘', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files, setMode } = window.__it
+    files.loadSession('/review/image.md', '\uFEFF甲\r\n\r\n乙')
+    await setMode('edit')
+    const [first, , last] = editor.getSession().blocks
+    editor.focusBlock(first.id, { mode: 'pos', pos: 1 })
+    editor.insertImageMarkdownAtCaret('![](TOKEN)')
+    editor.focusBlock(last.id)
+    const view = editor.getCmView()
+    const replaced = editor.replaceInDocument('TOKEN', './images/$&-$$.png')
+    await editor.render()
+    const again = editor.replaceInDocument('TOKEN', 'wrong')
+    return [replaced, again, editor.getCmView() === view, editor.file.captureSave().content]
+  })
+  assert.deepEqual(result, [true, false, true, '\uFEFF甲![](./images/$&-$$.png)\r\n\r\n乙'])
+})
+
+await verify('切换正文承载时释放旧查找栏，旧替换操作不能再写入隐藏块表', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files, setMode } = window.__it
+    files.loadSession('/review/search.md', '甲\n\n乙')
+    await setMode('edit')
+    editor.openFind()
+    const q = document.querySelector('.find-input')
+    q.value = '甲'
+    q.dispatchEvent(new Event('input'))
+    document.querySelector('.find-replace').value = '错误'
+    const button = document.querySelector('.find-replaceall')
+    await setMode('source')
+    const closed = !button.isConnected
+    button.click()
+    editor.openFind()
+    const readonly = document.querySelector('.find-expand').hidden
+    await setMode('edit')
+    return [closed, readonly, !!document.querySelector('.find-bar'), editor.allRawText(), editor.file.state().dirty]
+  })
+  assert.deepEqual(result, [true, true, false, '甲\n\n乙', false])
+})
+
+await verify('全部替换一次发布完整正文，等值替换保留当前编辑器和撤销历史', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files, setMode } = window.__it
+    files.loadSession('/review/batch.md', '甲\n\n甲')
+    await setMode('edit')
+    editor.focusBlock(editor.getSession().blocks[0].id)
+    const view = editor.getCmView()
+    view.dispatch({ changes: { from: 1, insert: '字' } })
+    const seen = []
+    editor.file.onContentChange(() => seen.push(editor.allRawText()))
+    editor.openFind()
+    const q = document.querySelector('.find-input')
+    q.value = '甲'
+    q.dispatchEvent(new Event('input'))
+    const replace = value => {
+      document.querySelector('.find-replace').value = value
+      document.querySelector('.find-replaceall').click()
+    }
+    replace('甲')
+    await editor.render()
+    const same = editor.getCmView() === view
+    const undo = editor.undo()
+    const before = editor.allRawText()
+    const events = seen.splice(0)
+    replace('乙')
+    await editor.render()
+    return [same, undo, before, events, seen, editor.file.captureSave().content]
+  })
+  assert.deepEqual(result, [true, true, '甲\n\n甲', ['甲\n\n甲'], ['乙\n\n乙'], '乙\n\n乙'])
+})
+
+await verify('全部替换同时改名引用和定义后，预览仍指向原链接且没有额外脚注', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files, contentEl } = window.__it
+    files.loadSession('/review/refs.md', '[文档][old] 见[^old]\n\n[old]: https://example.com/doc\n\n[^old]: 说明')
+    await editor.render()
+    editor.openFind()
+    const q = document.querySelector('.find-input')
+    q.value = 'old'
+    q.dispatchEvent(new Event('input'))
+    document.querySelector('.find-replace').value = 'new'
+    document.querySelector('.find-replaceall').click()
+    await editor.render()
+    return [contentEl.querySelector('a')?.getAttribute('href'),
+      contentEl.querySelectorAll('.footnote-definition').length, editor.file.captureSave().content]
+  })
+  assert.deepEqual(result, ['https://example.com/doc', 1,
+    '[文档][new] 见[^new]\n\n[new]: https://example.com/doc\n\n[^new]: 说明'])
+})
+
+await verify('图片占位在未解析尾部时先完成解析再写回，重画和保存不丢失结果', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files, saveCalls } = window.__it
+    const head = '\uFEFF' + ('段落'.repeat(150) + '\r\n\r\n').repeat(400)
+    files.loadSession('/review/tail-token.md', head + '![](TOKEN)')
+    const pending = editor.getSession().blocks.at(-1)?.kind
+    const replaced = editor.replaceInDocument('TOKEN', 'images/a.png')
+    await editor.render()
+    await files.persistToDisk()
+    return [pending, replaced, editor.getSession().blocks.some(b => b.kind === 'pending'),
+      saveCalls[0]?.text === head + '![](images/a.png)', editor.file.state().dirty]
+  })
+  assert.deepEqual(result, ['pending', true, false, true, false])
+})
+
 await verify('恢复草稿保留磁盘基线，切档再存盘', async page => {
   await page.evaluate(async () => {
     const { rememberRecovery } = await import('/src/recovery.ts')

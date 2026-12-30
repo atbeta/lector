@@ -1,13 +1,11 @@
 import {
   isFocusableBlock,
   isWhitespaceGap,
-  kindFromMdast,
-  parseBlockRoots,
   parseOne,
   type BlockKind,
   type BlockView,
-  type DefinitionSet,
 } from '@lector/core'
+import type { BlockText } from './blockText.ts'
 import type { EditorView } from '@codemirror/view'
 import { openTableEditor, type TablePosition } from './tableEditor.ts'
 import { t } from './i18n.ts'
@@ -17,27 +15,23 @@ import type { CaretIntent } from './caretNavigation.ts'
 
 interface BlockOperationsDeps extends OperationHistoryHost {
   session: DocumentSession
+  text: Pick<BlockText, 'write'>
   focusBlock(id: string, intent?: CaretIntent): void
   forgetBlockViews(removed: readonly BlockView[]): void
   focusAfterStructuralEdit(id: string | null, intent?: CaretIntent): void
   insertImageMarkdownAtCaret(md: string): void
   /** 渐进解析未完成时先排空块表，再做拆块 / 插入 / 删除。 */
   beforeStructuralEdit?: () => void
-  /** 整篇定义集。单块重解析不带它时，引用链接和脚注会退化成字面量。 */
-  getDefinitions?: () => DefinitionSet
 }
 
 export function createBlockOperations(deps: BlockOperationsDeps) {
   const {
     session, markDirty, render, focusBlock, forgetBlockViews, focusAfterStructuralEdit,
-    insertImageMarkdownAtCaret, beforeStructuralEdit, getDefinitions,
+    insertImageMarkdownAtCaret, beforeStructuralEdit, text,
   } = deps
   const history = createOperationHistory(deps)
   const { pushUndo: pushBlockUndo } = history
 
-  function reparseRoots(raw: string): unknown[] {
-    return parseBlockRoots(raw, getDefinitions?.())
-  }
   let seq = 0
   function nextId(): string {
     seq += 1
@@ -237,28 +231,8 @@ export function createBlockOperations(deps: BlockOperationsDeps) {
     // 都做不到。退化为清空内容（等价记事本的「全选删除」）——块还在、可写、可撤销。
     if (session.blocks.filter((b) => !isWhitespaceGap(b)).length <= 1) {
       const before = block.raw
-      const beforeKind = block.kind
-      const beforeMdast = block.mdast
-      const clearedMdast = parseOne('')
-      block.raw = ''
-      block.mdast = clearedMdast
-      block.kind = 'paragraph'
-      block.dirty = (session.originals.get(block.id) ?? '') !== ''
-      pushBlockUndo(
-        t('menuUndoBlock'),
-        () => {
-          block.raw = before
-          block.kind = beforeKind
-          block.mdast = beforeMdast
-          block.dirty = block.raw !== (session.originals.get(block.id) ?? '')
-        },
-        () => {
-          block.raw = ''
-          block.kind = 'paragraph'
-          block.mdast = clearedMdast
-          block.dirty = block.raw !== (session.originals.get(block.id) ?? '')
-        },
-      )
+      text.write(block, '')
+      pushBlockUndo(t('menuUndoBlock'), () => text.write(block, before), () => text.write(block, ''))
       markDirty()
       render()
       focusBlock(block.id)
@@ -290,12 +264,7 @@ export function createBlockOperations(deps: BlockOperationsDeps) {
 
   /** 把块的原文写回并标脏（用于任务勾选这类「只改一小处」的操作）。 */
   function setBlockRaw(block: BlockView, raw: string): void {
-    block.raw = raw
-    const original = session.originals.get(block.id) ?? ''
-    block.dirty = raw !== original
-    const roots = reparseRoots(raw)
-    block.mdast = roots.length <= 1 ? (roots[0] ?? null) : roots
-    block.kind = kindFromMdast(roots[0]) as BlockKind
+    text.write(block, raw)
     markDirty()
   }
 
@@ -388,13 +357,7 @@ export function createBlockOperations(deps: BlockOperationsDeps) {
     // 其后应是空白缝（段落间必有）
     const gap = session.blocks[i + 1]
     if (!gap || gap.kind !== 'unknown' || gap.raw.trim() !== '') return false
-    if (exiting !== null) {
-      block.raw = exiting
-      const roots = reparseRoots(exiting)
-      block.mdast = roots.length <= 1 ? (roots[0] ?? null) : roots
-      block.kind = kindFromMdast(roots[0]) as BlockKind
-      block.dirty = exiting !== (session.originals.get(block.id) ?? '')
-    }
+    if (exiting !== null) text.write(block, exiting)
     const gapRaw = gap.raw || '\n\n'
     const emptyPara: BlockView = {
       id: nextId(),
@@ -450,10 +413,7 @@ export function createBlockOperations(deps: BlockOperationsDeps) {
       session.blocks[0].raw === ''
     if (onlyEmpty) {
       const b = session.blocks[0]!
-      b.raw = md
-      b.dirty = true
-      b.mdast = parseOne(md)
-      b.kind = kindFromMdast(b.mdast)
+      text.write(b, md)
       markDirty()
       render()
       return

@@ -12,6 +12,14 @@ IR 视图：未聚焦块自绘预览 DOM，聚焦块挂裸 CodeMirror 6 编该�
 
 在仓库根目录执行 `bun test packages/editor/test/documentFile.test.ts` 验证接口契约，执行 `bun run verify:ui -- --strict --session-only` 验证真实编辑器和草稿流程。
 
+## 正文读写与块内编辑
+
+- `blockSurface.ts` 实现块档的 `DocumentSurface`。图片插入和占位替换优先通过聚焦块的 CM 事务处理。占位还在未解析的文末时，先完成解析，再定位并修改实际的块。
+- `blockText.ts` 统一更新块原文、脏标记和预览树。键入时立即更新原文，失焦或保存时再解析。待解析的输入跟随块对象，重建块表时复用 id 不会继承旧输入。
+- 查找栏只在块档提供替换。全部替换先收集改动后的定义，再解析引用，最后统一通知正文变更。仅清理原文有变化的块的历史。进入或离开源码档时关闭查找栏，避免操作旧正文。
+
+执行 `bun test packages/editor/test/blockSurface.test.ts packages/editor/test/mdastSync.test.ts` 验证替换、保存回执和预览树更新。
+
 ## 块表和磁盘基线
 
 - `blockTable.ts` 负责首屏建表与整篇重解析。只有原文和类型都相同的首尾块可沿用旧 id。重建后，`documentEditor.ts` 依据返回的 id 集合清理预览缓存和块内历史。

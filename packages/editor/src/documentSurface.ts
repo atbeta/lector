@@ -15,10 +15,27 @@
 import type { EditorView } from '@codemirror/view'
 import { undo as cmUndo, redo as cmRedo, undoDepth, redoDepth } from '@codemirror/commands'
 import type { DocumentVersion, SaveSnapshot } from './documentSession.ts'
-import type { FindHost } from './findBar.ts'
-import type { FindMatch } from './findMatch.ts'
+import type { BlockView } from '@lector/core'
+import type { FindMatch, FindOptions, LineSource } from './findMatch.ts'
 
 export type SurfaceKind = 'blocks' | 'source' | 'large'
+
+export interface BlockFindHost {
+  kind: 'blocks'
+  getBlocks(): readonly BlockView[]
+  replaceAll(from: string, to: string, opts: FindOptions): void
+  scrollTo(id: string): void
+}
+
+/** 整篇 CM 使用文档偏移定位，只提供查找和导航。 */
+export interface SourceFindHost {
+  kind: 'source'
+  getDoc(): LineSource
+  reveal(hits: FindMatch[], current: number): void
+  clear(): void
+}
+
+export type FindHost = BlockFindHost | SourceFindHost
 
 export interface DocumentSurface {
   readonly kind: SurfaceKind
@@ -62,6 +79,24 @@ export interface WholeDocumentSurfaceDeps {
   restoreWhole(raw: string): boolean
 }
 
+// 块内与整篇 CM 共用输入路径，统一走事务，以便正文监听器与撤销链同时生效。
+export function insertIntoView(view: EditorView, text: string, scrollIntoView: boolean): void {
+  const pos = view.state.selection.main.head
+  const insert = view.state.toText(text)
+  view.dispatch({
+    changes: { from: pos, insert },
+    selection: { anchor: pos + insert.length },
+    scrollIntoView,
+  })
+}
+
+export function replaceInView(view: EditorView, find: string, replacement: string): boolean {
+  const at = view.state.doc.toString().indexOf(find)
+  if (at < 0) return false
+  if (find !== replacement) view.dispatch({ changes: { from: at, to: at + find.length, insert: replacement } })
+  return true
+}
+
 /**
  * 源码档与大文件档是同一种东西——正文区只有一个整篇 CodeMirror。
  * 插入、替换、查找接入、滚动容器、撤销历史在这里只写一遍；
@@ -79,34 +114,20 @@ export function createWholeDocumentSurface(deps: WholeDocumentSurfaceDeps): Docu
     scroller: () => deps.view()?.scrollDOM ?? null,
     insertAtCaret: (md) => {
       const view = deps.view()
-      if (!view) return
-      const pos = view.state.selection.main.head
-      view.dispatch({
-        changes: { from: pos, insert: md },
-        selection: { anchor: pos + md.length },
-        scrollIntoView: true,
-      })
+      if (view) insertIntoView(view, md, true)
     },
     replaceText: (find, replacement) => {
       const view = deps.view()
-      if (!view) return false
-      const at = view.state.doc.toString().indexOf(find)
-      if (at < 0) return false
-      view.dispatch({ changes: { from: at, to: at + find.length, insert: replacement } })
-      return true
+      return !!view && replaceInView(view, find, replacement)
     },
     findTarget: () => {
       const view = deps.view()
       if (!view) return null
       return {
-        getBlocks: () => [],
-        replaceInBlock: () => {},
-        scrollTo: () => {},
-        sourceFind: {
-          getDoc: () => view.state.doc,
-          reveal: (hits, current) => deps.revealFind(hits, current),
-          clear: () => deps.clearFind(),
-        },
+        kind: 'source',
+        getDoc: () => view.state.doc,
+        reveal: (hits, current) => deps.revealFind(hits, current),
+        clear: () => deps.clearFind(),
       }
     },
     // CM 自己的历史还有就先走它；见底了才轮到块级操作 / 切档快照。

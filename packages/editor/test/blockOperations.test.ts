@@ -4,6 +4,7 @@ import { EditorState } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import { sessionIsDirty } from '../src/sessionDirty.ts'
 import { captureBlockSave, rebaseBlocks, refreshBlockDirty } from '../src/blockBaseline.ts'
+import { createBlockText } from '../src/blockText.ts'
 import { createBlockOperations } from '../src/blockOperations.ts'
 import { acceptSave, createDocumentSession, documentVersion, type DocumentSession } from '../src/documentSession.ts'
 import type { CaretIntent } from '../src/caretNavigation.ts'
@@ -20,7 +21,7 @@ function makeSession(text: string): DocumentSession {
 function makeOps(session: DocumentSession) {
   const focusCalls: { id: string | null; intent: CaretIntent | undefined }[] = []
   const ops = createBlockOperations({
-    session,
+    session, text: createBlockText(session),
     markDirty: () => {
       session.dirty = sessionIsDirty(session.blocks, session.structuralDirty)
     },
@@ -362,7 +363,7 @@ describe('撤销栈清理', () => {
     // wholeText 可由用例中途改写：撤销之后正文又变了 → 重做栈必须作废
     let text = serialize(session.blocks)
     const ops = createBlockOperations({
-      session,
+      session, text: createBlockText(session),
       markDirty: () => {
         session.dirty = sessionIsDirty(session.blocks, session.structuralDirty)
       },
@@ -432,7 +433,7 @@ describe('重做 redoFallback', () => {
     const restored: string[] = []
     let text = serialize(session.blocks)
     const ops = createBlockOperations({
-      session,
+      session, text: createBlockText(session),
       markDirty: () => {
         session.dirty = sessionIsDirty(session.blocks, session.structuralDirty)
       },

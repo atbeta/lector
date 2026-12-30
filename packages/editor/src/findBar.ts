@@ -1,4 +1,4 @@
-import type { BlockView } from '@lector/core'
+import type { FindHost } from './documentSurface.ts'
 import { iconSvg } from './icons.ts'
 import { showToast } from './feedback.ts'
 import { t } from './i18n.ts'
@@ -8,27 +8,9 @@ import {
   DEFAULT_FIND_OPTIONS,
   type FindMatch,
   type FindOptions,
-  type LineSource,
   countFind,
   findInLineSource,
 } from './findMatch.ts'
-
-export interface FindHost {
-  getBlocks: () => BlockView[]
-  /** 在块里替换并标脏、重解析、重渲染。 */
-  replaceInBlock: (id: string, from: string, to: string, all: boolean, opts: FindOptions) => void
-  /** 滚动到块。 */
-  scrollTo: (id: string) => void
-  /**
-   * 大文件源码查找：整篇是一个 CM，不走按块高亮/替换。
-   * 有这个字段就只提供查找与上一个/下一个，替换入口收起。
-   */
-  sourceFind?: {
-    getDoc: () => LineSource
-    reveal: (hits: FindMatch[], current: number) => void
-    clear: () => void
-  }
-}
 
 export function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -92,8 +74,9 @@ export function findBar(host: FindHost) {
 
   let cursor = 0 // 当前匹配序号（0-based）
   const opts: FindOptions = { ...DEFAULT_FIND_OPTIONS }
-  const sourceFind = host.sourceFind
-  // 大文件不做替换：现有替换是按块改 raw + 重解析，源码档没有块。
+  const sourceFind = host.kind === 'source' ? host : null
+  const blocks = host.kind === 'blocks' ? host : null
+  // 整篇承载只提供查找和导航。
   if (sourceFind) {
     expand.hidden = true
     replaceRow.hidden = true
@@ -102,8 +85,8 @@ export function findBar(host: FindHost) {
 
   function matches(): Array<{ id: string; count: number }> {
     const query = q.value
-    if (!query) return []
-    return host
+    if (!blocks || !query) return []
+    return blocks
       .getBlocks()
       .filter((b) => b.kind !== 'pending')
       .map((b) => ({ id: b.id, count: countFind(b.raw, query, opts) }))
@@ -179,7 +162,8 @@ export function findBar(host: FindHost) {
       refreshSource()
       return
     }
-    const parsing = host.getBlocks().some((b) => b.kind === 'pending')
+    if (!blocks) return
+    const parsing = blocks.getBlocks().some((b) => b.kind === 'pending')
     const ms = matches()
     const total = ms.reduce((a, m) => a + m.count, 0)
     if (cursor >= total) cursor = 0
@@ -188,7 +172,7 @@ export function findBar(host: FindHost) {
     // 尾巴还没解析时「全部替换」只改得到已出现的块，结果会静默缺一块。先禁用。
     repAll.disabled = total === 0 || parsing
     repAll.title = parsing ? t('findReplacePending') : ''
-    if (scroll) for (const m of ms) host.scrollTo(m.id)
+    if (scroll) for (const m of ms) blocks.scrollTo(m.id)
     // 空查询/无效模式时先把上一轮的标记拆干净（否则残留在正文里）
     if (total === 0) clearFindHighlight(contentRoot())
     else paint(occurrences())
@@ -218,7 +202,7 @@ export function findBar(host: FindHost) {
     cursor = (cursor + dir + list.length) % list.length
     updateCount(list.length)
     const target = list[cursor]!
-    host.scrollTo(target.id)
+    blocks?.scrollTo(target.id)
     const el = blockEl(target.id)
     if (el) focusFindHit(el, target.nth)
     // scrollTo 会触发重绘时标记会被清掉，重画一次兜住
@@ -265,12 +249,12 @@ export function findBar(host: FindHost) {
   repAll.addEventListener('click', () => {
     const from = q.value
     const to = rep.value
-    if (!from) return
-    if (host.getBlocks().some((b) => b.kind === 'pending')) {
+    if (!blocks || !from || activeClose !== closeBar) return
+    if (blocks.getBlocks().some((b) => b.kind === 'pending')) {
       showToast(t('findReplacePending'))
       return
     }
-    for (const m of matches()) host.replaceInBlock(m.id, from, to, true, { ...opts })
+    blocks.replaceAll(from, to, opts)
     refresh()
   })
   close.addEventListener('click', closeBar)
