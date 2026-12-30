@@ -1,6 +1,5 @@
 import {
   createSourceDocument,
-  parseBlocks,
   serialize,
   definitionsFromBlocks,
   markMdastFresh,
@@ -22,10 +21,11 @@ import type { PreviewSettings } from './blockPaint.ts'
 import { previewSettings } from './previewSettings.ts'
 import { mdastForEditedBlock, mdastNeedsReparse, parsedSource } from './mdastSync.ts'
 import { createFileDocument, type FileDocument } from './documentFile.ts'
-import { sessionIsDirty } from './sessionDirty.ts'
+import { captureBlockSave, rebaseBlocks, refreshBlockDirty } from './blockBaseline.ts'
+import { openBlockTable, rebuildBlockTable } from './blockTable.ts'
 import { t } from './i18n.ts'
 import {
-  createDocumentSession, documentVersion, rebaseBlocks, resetSession, sameVersion,
+  createDocumentSession, documentVersion, resetSession, sameVersion,
   type DocumentSession, type SaveSnapshot,
 } from './documentSession.ts'
 import type { CaretIntent } from './caretNavigation.ts'
@@ -99,8 +99,6 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
    * dirty 不能当这个信号：改完又改回磁盘原文时 dirty 是 false，树还是中间那一版。
    */
   const parsedRaw = new Map<string, string>()
-  /** 空文档合成出的那个空段落的 id：渲染落地后要进编辑档并聚焦它（见 loadSession）。 */
-  let pendingEmptyFocus: string | null = null
 
   const large = createLargeDocument({
     contentEl,
@@ -191,12 +189,8 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     kind: 'blocks',
     text: () => session.blocks.map((b) => b.raw).join(''),
     saveText: () => serialize(session.blocks),
-    isDirty: () => sessionIsDirty(session.blocks, session.structuralDirty),
-    captureSave: (version) => ({
-      ...version,
-      text: serialize(session.blocks),
-      originals: new Map(session.blocks.map(b => [b.id, b.raw])),
-    }),
+    isDirty: () => refreshBlockDirty(session),
+    captureSave: version => captureBlockSave(session, version),
     markSaved: (snapshot) => rebaseBlocks(session, snapshot),
     wholeView: () => null,
     scroller: () => contentEl,
@@ -234,7 +228,7 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
         if (!b) return
         // 统一替换器：与计数、高亮共用同一套匹配规则（字符串 / 全词 / 正则）
         b.raw = replaceFind(b.raw, from, to, opts, all)
-        b.dirty = true
+        b.dirty = b.raw !== session.originals.get(id)
         reparseBlock(b, b.raw)
         focus.invalidate(id)
         markDirty()
@@ -247,20 +241,9 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     undoHistory: focus.undoHistory,
     redoHistory: focus.redoHistory,
     restoreWhole: (raw) => {
-      let blocks = parseBlocks(raw)
-      if (blocks.length === 0) {
-        const { para, gap } = operations.makeEmptyParagraph(0)
-        blocks = [para, gap]
-      }
-      // 元素全部摘下但不丢 map：同 span 同字节的块由绘制 reconcile 按序挂回
-      // 并跳过重画（sameBlockPaint）。留着连接会踩到一个边角——同一块在新
-      // 表里可能换下标（前缀同字节长、块数不同），那时 DOM 顺序会错。
       focus.release(false)
       renderer.detach()
-      replaceBlockTable(blocks)
-      // 快照与磁盘原文未必一致（存盘后按 ⌘Z 正是要回到「与磁盘不同」的状态）。
-      // 不重算 structuralDirty 的话界面显示旧内容、脏标记却是灭的：⌘S 静默空转。
-      session.structuralDirty = raw !== (session.source?.text ?? '')
+      replaceBlockTable(raw)
       markDirty()
       void render()
       return true
@@ -331,11 +314,6 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     // 段落打字只改 raw，签名不会变，不必每键扫 50 个标题。
     if (!opts?.fromTyping || outlineNeedsRefresh(opts.kind, false)) notifyView('refreshOutline')
     session.dirty = surface().isDirty()
-    if (surface().kind === 'source' && session.source) {
-      // 源码档的块表停在切进来之前：块级 dirty 不可信，
-      // 整篇 CM 与磁盘原文的差此刻就是 structuralDirty 该报的值。
-      session.structuralDirty = session.dirty
-    }
     // 显隐交给样式（html.dirty .dirty-dot），这里只翻一个类，避免两处真相
     document.documentElement.classList.toggle('dirty', session.dirty)
     if (reason !== 'refresh') for (const listener of contentListeners) listener()
@@ -356,31 +334,16 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     // 先做开解析前的廉价预检（字节上限 + 切不开的巨块）；过了才同步解析首屏，
     // 再按首屏密度投射全文块数。超过可交互预算就转纯文本，不必把几万块画进 DOM。
     const opened = large.configure(text, bytes) ? null : parsing.beginOpen(text)
-    if (opened && !large.overBlockBudget(opened.blocks.length, opened.covered, text.length)) {
-      session.blocks = opened.blocks
-      // 空文件必须**仍然是一份可编辑的文档**：整篇没有块时合成一个空段落。
-      // "没打开文件"是两件事，界面上不能表现成同一件事（记事本、Typora 都允许空文件直接打字）。
-      // 放在 originals 之前：合成出来的块也要进基线，否则一打开就是"未保存"。
-      if (session.blocks.length === 0) {
-        const { para, gap } = operations.makeEmptyParagraph(0)
-        session.blocks = [para, gap]
-        pendingEmptyFocus = para.id
-      }
-      session.originals = new Map(session.blocks.map((b) => [b.id, b.raw] as const))
-      // 空文档（整篇没有任何非空内容）→ 渲染落地后进编辑档并聚焦。
-      // 判据不能用"块数为 0"：空的 .md 在不同版本里可能产出 0 块或 1 个空块，
-      // 而用户看到的问题是同一个——**一个可见表面都没有，点不到也打不了字**。
-      if (session.blocks.length > 0 && session.blocks.every((b) => b.raw.trim() === '')) {
-        pendingEmptyFocus = session.blocks[0]?.id ?? null
-      }
-    }
+    const emptyFocus = opened && !large.overBlockBudget(opened.blocks.length, opened.covered, text.length)
+      ? openBlockTable(session, opened.blocks)
+      : null
     history.beginMode(text)
     contentEl.innerHTML = ''
     contentEl.scrollTop = 0
     if (large.isActive()) {
       activateLargeMode()
     } else {
-      activateIrMode()
+      activateIrMode(emptyFocus)
       // 首屏或源码档可能已暂停解析。调度器保留尾部任务，恢复后再启动。
       if (opened?.parser) {
         // 精确词数要等 mdast 齐全。先给一个后台近似值，状态行不必停在「解析中」。
@@ -405,7 +368,7 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
   }
 
   /** 常规块 IR 档：首屏渲染 + 阅读位置 + 大纲。 */
-  function activateIrMode(): void {
+  function activateIrMode(emptyFocus: string | null): void {
     render()
     refreshDirty()
     // 恢复上次的阅读位置。放在 render 之后：需要块已经进 DOM 才能滚到位。
@@ -417,13 +380,11 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     // 只合成空段落是不够的——空段落没有可见表面，阅读档里看不到也点不到，
     // 那还是"打不了字"；光标本身就是这里唯一需要的占位。
     // 用 rAF 等这一轮渲染落地再聚焦，否则可能拿到还没进 DOM 的块（表现为"点了没反应"）。
-    if (pendingEmptyFocus) {
-      const id = pendingEmptyFocus
-      pendingEmptyFocus = null
+    if (emptyFocus) {
       void setViewMode('edit')
       const sessionId = session.sessionId
       requestAnimationFrame(() => {
-        if (sessionId === session.sessionId && blocksMounted()) focus.focusBlock(id)
+        if (sessionId === session.sessionId && getViewMode() === 'edit') focus.focusBlock(emptyFocus)
       })
     }
     large.clearLargeFileBar()
@@ -458,76 +419,15 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     notifyView('renderOutline')
   }
 
-  /**
-   * 换一张块表，尽量留住旧表按 id 记的账。
-   *
-   * 对齐靠 raw，不靠 id：span id（b<start>:<end>）只在整篇解析时赋值，
-   * 块内改过的块 id 是过期的，后面的块还会跟着位移——按 id 对，一次块内
-   * 编辑就能让整张表对不上。改成首尾按 raw 逐块对齐（同 restoreLineEndings
-   * 的思路），对上的块**把旧 id 挪到新块上**——blocksEl / lastPaint /
-   * 解析缓存、块内历史、磁盘原文这些按 id 记的账自动接上：
-   * 元素不用重建、绘制签名命中不用重画、留存的块内 CM 历史也能续命。
-   * 中间对不上的整段视为「变了」，保守对齐，宁可少接也不错接。
-   *
-   * 块级撤销项还是只能全丢：它们的闭包记的是旧块**对象**，id 对上也没用。
-   */
-  let transplantSeq = 0
-  function replaceBlockTable(blocks: BlockView[]): void {
-    const oldBlocks = session.blocks
-    let head = 0
-    while (head < oldBlocks.length && head < blocks.length && oldBlocks[head]!.raw === blocks[head]!.raw) head++
-    let tail = 0
-    while (
-      tail < oldBlocks.length - head &&
-      tail < blocks.length - head &&
-      oldBlocks[oldBlocks.length - 1 - tail]!.raw === blocks[blocks.length - 1 - tail]!.raw
-    ) {
-      tail++
-    }
-    const prevAt = new Array<BlockView | undefined>(blocks.length)
-    for (let i = 0; i < head; i++) {
-      blocks[i]!.id = oldBlocks[i]!.id
-      prevAt[i] = oldBlocks[i]
-    }
-    for (let j = 0; j < tail; j++) {
-      blocks[blocks.length - 1 - j]!.id = oldBlocks[oldBlocks.length - 1 - j]!.id
-      prevAt[blocks.length - 1 - j] = oldBlocks[oldBlocks.length - 1 - j]
-    }
-    // 沿用下来的旧 id 不能再给中部新块撞上：旧 id 是过期 span，parse 新算
-    // 出来的 span id 可能恰好同一个——撞了给新块换一个，那份账不属于它。
-    // 反过来，中部新块的 span id 也可能撞上旧表没对上的块：那份账同样不属于
-    // 它，先清干净再接，免得读到别块的绘制签名与 CM 历史。
-    const oldIds = new Set(oldBlocks.map((b) => b.id))
-    const kept = new Set<string>()
-    for (let i = 0; i < head; i++) kept.add(blocks[i]!.id)
-    for (let j = 0; j < tail; j++) kept.add(blocks[blocks.length - 1 - j]!.id)
-    for (let i = head; i < blocks.length - tail; i++) {
-      const id = blocks[i]!.id
-      if (kept.has(id)) {
-        blocks[i]!.id = `t${transplantSeq++}`
-      } else if (oldIds.has(id)) {
-        renderer.forget(id)
-        history.forget(id)
-      }
-    }
-    const nextIds = new Set(blocks.map((b) => b.id))
-    // 新表里没有的 id：名下所有按 id 记的账作废（元素本体由绘制 reconcile 清）。
-    history.retain(nextIds)
-    for (const id of parsedRaw.keys()) if (!nextIds.has(id)) parsedRaw.delete(id)
-    const originals = new Map<string, string>()
-    for (let i = 0; i < blocks.length; i++) {
-      const b = blocks[i]!
-      // 对上的块：保存基线沿用旧值（本来就是同一份磁盘原文的账本），dirty
-      // 跟着基线重算——重解析不该把「这块本来就改过」洗成干净。
-      const baseline = prevAt[i] ? (session.originals.get(prevAt[i]!.id) ?? b.raw) : b.raw
-      originals.set(b.id, baseline)
-      b.dirty = b.raw !== baseline
-    }
-    // 在跑的尾巴 parser 握着旧文本，下一步会把旧块 append 进新表：先停。
+  /** 旧解析任务和结构撤销闭包都指向旧块对象。只有按 id 保存的预览和块内历史可以接回。 */
+  function replaceBlockTable(text: string): void {
     parsing.reset()
-    session.blocks = blocks
-    session.originals = originals
-    // 新表上任何块级撤销项指的都是旧块对象：丢（闭包记的是对象，不是 id）。
+    const previous = session.blocks
+    const kept = rebuildBlockTable(session, text)
+    for (const block of previous) {
+      if (!kept.has(block.id)) renderer.forget(block.id)
+    }
+    history.retain(kept)
     history.discardBlockOps()
   }
 
@@ -537,28 +437,19 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     // 行尾按磁盘原文还原：CM 里只有 LF，直接拿它重解析块，
     // 混合换行的文件会整篇改字节（撞产品红线）。
     const text = sourceEditor.saveText()
-    const changed = sourceEditor.changedSinceMount()
-    const dirty = sourceEditor.isDirty()
+    // 保存回执可能改变混合行尾。即便 CM 的 LF 文本相同，原文变化也要重建块表。
+    const changed = text !== sourceEditor.mountedText()
     // 源码档这一段到此为止：必须在 destroy 之前结算，承载还在才取得到正文。
     history.settleMode()
     sourceEditor.destroy(true)
     if (!changed) {
-      session.structuralDirty = dirty
       refreshDirty()
       // 正文没变，块表沿用——但大纲还停在源码档那句「不提供」上，得重画回来。
       // 不能只靠 outline.refresh()：它按标题签名判断，签名没变就不会重建。
       notifyView('renderOutline')
       return
     }
-    let blocks = parseBlocks(text)
-    if (blocks.length === 0) {
-      const { para, gap } = operations.makeEmptyParagraph(0)
-      blocks = [para, gap]
-    }
-    // 块元素在进源码档时已从 DOM 摘下（ensureSourceView），map 还留着：
-    // 同 span 同字节的块会沿旧 id 把元素、绘制与 CM 历史都接回去。
-    replaceBlockTable(blocks)
-    session.structuralDirty = dirty
+    replaceBlockTable(text)
     // 块表已换：块档新一段从这份正文算起。
     history.beginMode(text)
     // 块表换了，重算脏状态并让大纲跟上（源码档里改的标题到这里才落地）。
@@ -726,7 +617,6 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     history.reset()
     parsing.reset()
     renderer.reset()
-    pendingEmptyFocus = null
     large.destroy()
     large.deactivate()
     sourceEditor.destroy(false)

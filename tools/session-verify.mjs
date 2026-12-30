@@ -245,6 +245,97 @@ await verify('拆段再合并后，原段落仍保留输入历史和光标', asy
   assert.deepEqual(result, [true, true, 2, true, '甲\n\n乙', true, '甲字\n\n乙'])
 })
 
+await verify('带着块内修改往返源码档，撤销回磁盘原文即判净', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files, setMode } = window.__it
+    files.loadSession('/review/unchanged.md', '甲\n\n乙')
+    await setMode('edit')
+    const block = editor.getSession().blocks[0]
+    editor.focusBlock(block.id)
+    editor.getCmView().dispatch({ changes: { from: 1, insert: '字' } })
+    await setMode('source')
+    await setMode('edit')
+    editor.focusBlock(block.id)
+    const undo = editor.undo()
+    const clean = !editor.file.state().dirty
+    return [undo, editor.allRawText(), clean, editor.redo(), editor.file.state().dirty]
+  })
+  assert.deepEqual(result, [true, '甲\n\n乙', true, true, true])
+})
+
+await verify('源码改动重建块表后，在块档改回磁盘原文清除脏标记并恢复保存基线', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files, setMode } = window.__it
+    files.loadSession('/review/rebuilt.md', '\uFEFF甲\r\n\r\n乙')
+    await setMode('source')
+    editor.replaceInDocument('甲', '增加')
+    await setMode('edit')
+    const dirty = editor.file.state().dirty
+    editor.replaceInDocument('增加', '甲')
+    const s = editor.getSession()
+    const restored = [s.dirty, s.structuralDirty, s.blocks.every(b => !b.dirty && s.originals.get(b.id) === b.raw)]
+    editor.replaceInDocument('甲', '增加')
+    return [dirty, restored, s.dirty, editor.file.captureSave().content]
+  })
+  assert.deepEqual(result, [true, [false, false, true], true, '\uFEFF增加\r\n\r\n乙'])
+})
+
+await verify('块删除撤销与重做的脏标记跟随实际正文', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files, setMode } = window.__it
+    files.loadSession('/review/structure.md', '甲\n\n乙')
+    await setMode('edit')
+    editor.operations.deleteBlock(editor.getSession().blocks[0].id)
+    const deleted = editor.file.state().dirty
+    editor.undo()
+    const restored = editor.file.state().dirty
+    editor.redo()
+    return [deleted, restored, editor.file.state().dirty, editor.allRawText()]
+  })
+  assert.deepEqual(result, [true, false, true, '乙'])
+})
+
+await verify('插入段落并保存后撤销，再次普通保存要写出撤销结果', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files, setMode, saveCalls } = window.__it
+    files.loadSession('/review/saved-insert.md', '\uFEFF甲\r\n\r\n乙')
+    await setMode('edit')
+    editor.operations.insertParagraphAfter(editor.getSession().blocks[0].id)
+    await editor.render()
+    await files.persistToDisk()
+    const undo = editor.undo()
+    const dirty = editor.file.state().dirty
+    await files.persistToDisk()
+    return [undo, dirty, saveCalls.map(c => c.text), editor.file.state().dirty]
+  })
+  assert.deepEqual(result, [true, true, ['\uFEFF甲\r\n\r\n\r\n\r\n乙', '\uFEFF甲\r\n\r\n乙'], false])
+})
+
+await verify('空白文件排队的首次聚焦不能在切回阅读档后挂载编辑器', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files, setMode } = window.__it
+    files.loadSession('/review/empty.md', '')
+    await setMode('read')
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    return [editor.getViewMode(), editor.getCmView() === null, editor.getSession().focusedId]
+  })
+  assert.deepEqual(result, ['read', true, null])
+})
+
+await verify('只有空白的文件可直接输入，未编辑时保留 BOM 和原换行', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files } = window.__it
+    files.loadSession('/review/space.md', '\uFEFF  \r\n')
+    await editor.render()
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    const view = editor.getCmView()
+    const before = [editor.file.captureSave().content, editor.file.state().dirty]
+    view?.dispatch({ changes: { from: 0, insert: '甲' } })
+    return [before, !!view, editor.file.captureSave().content, editor.file.state().dirty]
+  })
+  assert.deepEqual(result, [['\uFEFF  \r\n', false], true, '\uFEFF甲  \r\n', true])
+})
+
 await verify('源码档改动尾段后，首段继续沿用原有的块内撤销与重做', async page => {
   const result = await page.evaluate(async () => {
     const { editor, files, setMode } = window.__it

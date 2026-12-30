@@ -12,6 +12,14 @@ IR 视图：未聚焦块自绘预览 DOM，聚焦块挂裸 CodeMirror 6 编该�
 
 在仓库根目录执行 `bun test packages/editor/test/documentFile.test.ts` 验证接口契约，执行 `bun run verify:ui -- --strict --session-only` 验证真实编辑器和草稿流程。
 
+## 块表和磁盘基线
+
+- `blockTable.ts` 负责首屏建表与整篇重解析。只有原文和类型都相同的首尾块可沿用旧 id。重建后，`documentEditor.ts` 依据返回的 id 集合清理预览缓存和块内历史。
+- `documentSession.ts` 校验保存回执并记录磁盘版本。`blockBaseline.ts` 用实际写出的快照更新各块基线。写盘期间继续编辑时，当前正文保持不变。
+- 块表顺序和 id 都与保存快照一致时，逐块判脏。结构有变化时，先比总长度，长度相同再逐片对照磁盘原文。撤销回磁盘内容后按当前块表重新建立干净基线。源码档由整篇 CM 独立判脏。
+
+执行 `bun test packages/editor/test/blockTable.test.ts packages/editor/test/documentSession.test.ts` 验证块身份、切片、存盘和回执处理。
+
 ## 聚焦块和撤销历史
 
 - `focusedBlock.ts` 负责块内 CodeMirror 的挂载、光标定位和释放。`session.focusedId` 表示待聚焦的目标。卸载时用实际挂载的块保存历史，避免拆段时把旧段的历史交给新段。保存文件沿用当前视图，保留选区和输入法组合状态。

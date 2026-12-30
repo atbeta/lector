@@ -199,6 +199,8 @@ export function createBlockOperations(deps: BlockOperationsDeps) {
 
   /** 块离开会话后，DOM、聚焦中的 CM、原文缓存都不能留下孤儿。 */
   function forgetBlocks(removed: BlockView[]): void {
+    // 插入后可能已经存过盘。撤销插入也要重新核对结构，不能沿用保存后的干净状态。
+    session.structuralDirty = true
     for (const r of removed) {
       session.originals.delete(r.id)
     }
@@ -279,11 +281,9 @@ export function createBlockOperations(deps: BlockOperationsDeps) {
         // 重放 = 按 id 把同一批块再摘走。基线保证此刻块表与撤销时一致。
         const gone = takeBlocks(removed.map((b) => b.id))
         if (gone.length) forgetBlocks(gone)
-        session.structuralDirty = true
       },
     )
     forgetBlocks(removed)
-    session.structuralDirty = true
     markDirty()
     render()
   }
@@ -437,7 +437,6 @@ export function createBlockOperations(deps: BlockOperationsDeps) {
     while (from > 0 && session.blocks[from - 1]!.kind === 'unknown') from--
     const prevContent = session.blocks[from - 1]
     forgetBlocks(session.blocks.splice(from, i - from + 1))
-    session.structuralDirty = true
     focusAfterStructuralEdit(prevContent?.id ?? null, prevContent ? { mode: 'end' } : undefined)
     return true
   }
@@ -522,7 +521,6 @@ export function createBlockOperations(deps: BlockOperationsDeps) {
   }
 
   return {
-    makeEmptyParagraph,
     insertParagraphBefore,
     insertParagraphAfter,
     insertMermaidAfter,

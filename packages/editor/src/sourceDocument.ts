@@ -45,8 +45,6 @@ export function createSourceEditor({
   let disk: Text | null = null
   /** 磁盘原文（未归一换行的形态）。写回时用它还原每行的行尾。 */
   let diskRaw = ''
-  /** 挂上时的正文（CM 口径）。用来判「进了源码档之后改过没有」。 */
-  let mounted: Text | null = null
   /**
    * 上一次卸载时留下的状态（撤销栈就在里面）。
    *
@@ -69,7 +67,6 @@ export function createSourceEditor({
     loaded = text
     diskRaw = diskText
     disk = toCmText(diskText)
-    mounted = toCmText(text)
     contentEl.classList.add('source-doc')
     const host = document.createElement('div')
     host.className = 'source-doc-host'
@@ -136,12 +133,7 @@ export function createSourceEditor({
     body.reset(raw)
   }
 
-  /**
-   * 挂上编辑器时的那份正文（原文形态，带原行尾）。
-   *
-   * 「这次编辑是从哪开始的」——切档时用它压一条撤销项：用户在源码档里改了一堆，
-   * 离开后按 ⌘Z 应该回到刚进源码档的样子，而不是回到某个中间态。
-   */
+  /** 挂载时的原文，带原行尾。离开时用它判断能否继续沿用块表。 */
   function mountedText(): string {
     return loaded
   }
@@ -155,12 +147,6 @@ export function createSourceEditor({
   function isDirty(): boolean {
     if (!cm || !disk) return false
     return !cm.view.state.doc.eq(disk)
-  }
-
-  /** 进了源码档之后正文有没有被改过（按 CM 口径比）。 */
-  function changedSinceMount(): boolean {
-    if (!cm || !mounted) return false
-    return !cm.view.state.doc.eq(mounted)
   }
 
   /**
@@ -210,7 +196,6 @@ export function createSourceEditor({
     body.reset('')
     diskRaw = loaded = ''
     disk = null
-    mounted = null
     contentEl.classList.remove('source-doc')
     contentEl.querySelector(':scope > .source-doc-host')?.remove()
   }
@@ -222,7 +207,6 @@ export function createSourceEditor({
     mountedText,
     replaceAll,
     isDirty,
-    changedSinceMount,
     editedText,
     saveText,
     markSaved,

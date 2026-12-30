@@ -3,8 +3,9 @@ import { createSourceDocument, parseBlocks, serialize, type BlockView } from '@l
 import { EditorState } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import { sessionIsDirty } from '../src/sessionDirty.ts'
+import { captureBlockSave, rebaseBlocks, refreshBlockDirty } from '../src/blockBaseline.ts'
 import { createBlockOperations } from '../src/blockOperations.ts'
-import { createDocumentSession, type DocumentSession } from '../src/documentSession.ts'
+import { acceptSave, createDocumentSession, documentVersion, type DocumentSession } from '../src/documentSession.ts'
 import type { CaretIntent } from '../src/caretNavigation.ts'
 
 function makeSession(text: string): DocumentSession {
@@ -44,6 +45,24 @@ function fakeView(doc: string, head = doc.length, composing = false): EditorView
 }
 
 const DOC = '# 标题\n\n第一段\n\n第二段\n\n- [ ] 任务\n- [ ] 任务\n'
+
+for (const insert of ['insertParagraphBefore', 'insertParagraphAfter', 'insertMermaidAfter'] as const) {
+  test(`${insert} 保存后撤销必须标脏，重做回已存版本才判净`, () => {
+    const session = makeSession('甲\n\n乙')
+    const { ops } = makeOps(session)
+    ops[insert](session.blocks[0]!.id)
+    const snapshot = captureBlockSave(session, documentVersion(session))
+    expect(acceptSave(session, snapshot, '/t/doc.md', 1)).toBe(true)
+    rebaseBlocks(session, snapshot)
+    expect(refreshBlockDirty(session)).toBe(false)
+    expect(ops.undoBlockOp()).toBe(true)
+    expect(serialize(session.blocks)).toBe('甲\n\n乙')
+    expect(refreshBlockDirty(session)).toBe(true)
+    expect(ops.redoFallback()).toBe(true)
+    expect(serialize(session.blocks)).toBe(snapshot.text)
+    expect(refreshBlockDirty(session)).toBe(false)
+  })
+}
 
 describe('deleteBlock', () => {
   test('删中间内容块带走其后空白缝，其余块字节不变', () => {

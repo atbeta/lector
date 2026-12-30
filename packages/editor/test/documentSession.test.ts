@@ -1,8 +1,9 @@
 import { expect, test } from 'bun:test'
 import { createSourceDocument, parseBlocks } from '@lector/core'
 import {
-  acceptSave, createDocumentSession, documentVersion, rebaseBlocks, resetSession, sameVersion,
+  acceptSave, createDocumentSession, documentVersion, resetSession, sameVersion,
 } from '../src/documentSession.ts'
+import { rebaseBlocks } from '../src/blockBaseline.ts'
 
 function opened() {
   const session = createDocumentSession()

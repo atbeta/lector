@@ -1,4 +1,4 @@
-import { serialize, type BlockView, type SourceDocument } from '@lector/core'
+import type { BlockView, SourceDocument } from '@lector/core'
 
 /** 同路径重开也换会话。修订号只跟正文编辑走，切档、解析和状态栏刷新不算编辑。 */
 export interface DocumentVersion {
@@ -23,6 +23,7 @@ export interface DocumentSession {
   blocks: BlockView[]
   focusedId: string | null
   dirty: boolean
+  /** 块表相对磁盘有未对齐的结构差异。源码档独立判脏，不能覆盖这份记录。 */
   structuralDirty: boolean
   saving: boolean
   savedAt: number | null
@@ -79,20 +80,4 @@ export function acceptSave(
   session.savedRevision = snapshot.revision
   session.savedAt = Date.now()
   return true
-}
-
-/** 相同块表按 id 对齐，写盘中切档或增删块时用全文兜底，不拿回执覆盖当前正文。 */
-export function rebaseBlocks(session: DocumentSession, snapshot: SaveSnapshot): void {
-  const originals = snapshot.originals
-  const changed = !sameVersion(session, snapshot)
-  const ids = originals?.keys()
-  const aligned = changed && originals?.size === session.blocks.length &&
-    session.blocks.every((b) => ids?.next().value === b.id)
-  session.structuralDirty = changed && !aligned && serialize(session.blocks) !== snapshot.text
-  session.originals.clear()
-  for (const block of session.blocks) {
-    const original = aligned ? originals.get(block.id)! : block.raw
-    session.originals.set(block.id, original)
-    block.dirty = block.raw !== original
-  }
 }
