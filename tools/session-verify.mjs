@@ -1070,6 +1070,88 @@ for (const action of ['closeFile', 'newDocument', 'onCloseRequest']) {
   })
 }
 
+await verify('清空最近文件时重绘空态和重复点击不会恢复旧列表', async page => {
+  const result = await page.evaluate(async () => {
+    const { io, files, contentEl } = window.__it
+    const { t } = await import('/src/i18n.ts')
+    const gate = Promise.withResolvers()
+    let clears = 0
+    io.recentList = async () => ['/review/a.md']
+    io.recentClear = () => { clears++; return gate.promise }
+    files.renderEmptyState()
+    await Promise.resolve()
+    contentEl.querySelector('.recent-clear').click()
+    files.renderEmptyState()
+    contentEl.querySelector('.recent-clear')?.click()
+    files.renderEmptyState()
+    gate.resolve()
+    await gate.promise
+    return [clears, !!contentEl.querySelector('.recent-empty'),
+      document.querySelector('#lector-toast')?.textContent === t('recentCleared')]
+  })
+  assert.deepEqual(result, [1, true, true])
+})
+
+await verify('最近文件保留前三个完整路径，点击后交给打开流程', async page => {
+  const paths = await page.evaluate(async () => {
+    const { io, files, contentEl } = window.__it
+    io.recentList = async () => ['/one/a.md', '/two/a.md', '/three/b.md', '/four/c.md']
+    io.read = async path => ({ path, content: 'picked', mtime_ms: 7, byte_len: 6 })
+    files.renderEmptyState()
+    await Promise.resolve()
+    const items = [...contentEl.querySelectorAll('.recent-item')]
+    items[1].click()
+    return items.map(item => item.dataset.path)
+  })
+  assert.deepEqual(paths, ['/one/a.md', '/two/a.md', '/three/b.md'])
+  await page.waitForFunction(() => window.__it.files.currentDiskPath() === '/two/a.md', null, { timeout: 3000 })
+  assert.equal(await page.evaluate(() => window.__it.editor.allRawText()), 'picked')
+})
+
+await verify('外部应用启动完成只更新使用记录，保留等待期间的新设置', async page => {
+  const result = await page.evaluate(async () => {
+    const { io, files } = window.__it
+    const { getSettings, setSettings } = await import('/src/settings.ts')
+    const { t } = await import('/src/i18n.ts')
+    const gate = Promise.withResolvers()
+    const calls = []
+    io.openWithApp = (...args) => { calls.push(args); return gate.promise }
+    files.loadSession('/review/a.md', 'a', 1)
+    setSettings({ ...getSettings(), externalApp: '/Apps/A.app', externalAppArgs: ['--read'] }, false)
+    const opened = files.openDefaultApp()
+    setSettings({ ...getSettings(), externalApp: '/Apps/B.app', externalAppArgs: ['--edit'],
+      externalAppRecent: ['/Apps/B.app'], fontSize: 23 }, false)
+    gate.resolve()
+    await opened
+    const settings = getSettings()
+    return [calls, settings.externalApp, settings.externalAppArgs, settings.externalAppRecent, settings.fontSize,
+      files.openWithLabel() === t('menuOpenWith', { app: 'B' })]
+  })
+  assert.deepEqual(result, [[['/review/a.md', '/Apps/A.app', ['--read']]], '/Apps/B.app', ['--edit'],
+    ['/Apps/A.app', '/Apps/B.app'], 23, true])
+})
+
+await verify('未命名文档首次保存后，系统打开和定位使用新路径', async page => {
+  const result = await page.evaluate(async () => {
+    const { io, files } = window.__it
+    const { t } = await import('/src/i18n.ts')
+    const calls = []
+    io.openWithDefault = async path => calls.push(['open', path])
+    io.revealInFolder = async path => calls.push(['reveal', path])
+    io.detectEnv = () => 'shell'
+    io.pickSavePath = async () => '/review/saved.md'
+    await files.newDocument()
+    await files.openDefaultApp()
+    await files.revealCurrent()
+    const warned = document.querySelector('#lector-toast')?.textContent === t('menuNeedDiskFile')
+    await files.persistToDisk()
+    await files.openDefaultApp()
+    await files.revealCurrent()
+    return [warned, calls]
+  })
+  assert.deepEqual(result, [true, [['open', '/review/saved.md'], ['reveal', '/review/saved.md']]])
+})
+
 await verify('最近列表迟到不能卸载已打开的大文件', async page => {
   const result = await page.evaluate(async () => {
     const { io, files, contentEl } = window.__it

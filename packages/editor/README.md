@@ -22,8 +22,10 @@ IR 视图：未聚焦块自绘预览 DOM，聚焦块挂裸 CodeMirror 6 编该�
 - `fileBinding.ts` 串行切换壳的路径、相对图片目录和监听器。若换绑期间发生编辑或用户改选其他文件，先恢复当前文档的绑定，再允许下一次换绑或保存。只有换绑成功且版本仍有效，才能丢弃旧草稿并切换正文。
 - `fileReload.ts` 处理手动重载与磁盘通知。后台通知等待正在进行的打开操作结束，再核对原会话的磁盘基线。同一版本的并发通知共用一次读取，读取期间发生编辑时保留本地内容并提示用户。
 - `fileEvents.ts` 管理壳事件和浏览器关闭保护。重复绑定只注册一次。页面退出时调用 `files.dispose()`，同时清理草稿订阅和待处理的通知。关闭单个文档时仍保留窗口订阅。
+- `recentFiles.ts` 管理空态的最近文件。先展示缓存，再从壳返回的列表中取前三项。清空期间重绘不重新读取，进入加载态或切换文档后旧请求不能重画空态。点击记录仍由 `fileOpen.ts` 打开。
+- `externalAppCommands.ts` 根据当前磁盘路径和设置生成菜单标签、调用外部应用或定位文件。指定应用启动成功后，只把实际使用的应用合入最新设置的使用记录。
 
-执行 `bun test packages/editor/test/fileBinding.test.ts packages/editor/test/fileReload.test.ts packages/editor/test/fileEvents.test.ts` 验证换绑回滚、并发打开、外部重载和事件释放。浏览器会话测试使用可控的壳接口验证确认框、标题和实际保存内容。
+执行 `bun test fileBinding fileReload fileEvents recentFiles externalAppCommands` 验证换绑回滚、并发打开、外部重载、事件释放、最近列表和外部应用命令。浏览器会话测试使用可控的壳接口验证确认框、标题、空态交互和实际保存内容。
 
 ## 正文读写与块内编辑
 
