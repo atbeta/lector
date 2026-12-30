@@ -5,7 +5,6 @@ export async function mountControllers() {
   const contentEl = document.createElement('div')
   const fileNameEl = document.createElement('div')
   document.body.append(contentEl, fileNameEl)
-  let viewMode = 'read'
   const saveCalls = []
   const saveQueue = []
   const io = {
@@ -28,22 +27,7 @@ export async function mountControllers() {
     openWithDefault: async () => {},
     revealInFolder: async () => {},
   }
-  const editor = createDocumentEditor({
-    contentEl,
-    getViewMode: () => viewMode,
-    setViewMode: (m) => {
-      viewMode = m
-    },
-    forceSourceMode: () => {
-      viewMode = 'source'
-    },
-    beforeDirty: () => {},
-    onDirty: () => {}, // 仅外框刷新，真实草稿订阅由文件控制器装配
-    resetOutline: () => {},
-    renderOutline: () => {},
-    restoreReadingPosition: () => {},
-    scheduleRecordPosition: () => {},
-  })
+  const editor = createDocumentEditor({ contentEl })
   const files = createFileController({
     doc: editor.file,
     chrome: {
@@ -55,10 +39,7 @@ export async function mountControllers() {
   })
   window.__it = {
     editor, files, contentEl, fileNameEl, saveCalls, saveQueue, io,
-    getViewMode: () => viewMode,
-    setMode: async mode => {
-      viewMode = mode
-      await editor.render()
-    },
+    getViewMode: editor.getViewMode,
+    setMode: editor.setViewMode,
   }
 }

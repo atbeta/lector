@@ -39,8 +39,8 @@ function makeOps(session: DocumentSession) {
   return { ops, focusCalls }
 }
 
-function fakeView(doc: string, head = doc.length): EditorView {
-  return { state: EditorState.create({ doc, selection: { anchor: head } }) } as EditorView
+function fakeView(doc: string, head = doc.length, composing = false): EditorView {
+  return { state: EditorState.create({ doc, selection: { anchor: head } }), composing } as EditorView
 }
 
 const DOC = '# 标题\n\n第一段\n\n第二段\n\n- [ ] 任务\n- [ ] 任务\n'
@@ -289,6 +289,21 @@ describe('splitBlock', () => {
 })
 
 describe('mergeBlock', () => {
+  test('输入法组合期间退格不合块，确认后合块清理原文缓存', () => {
+    const s = makeSession('甲\n')
+    const { ops, focusCalls } = makeOps(s)
+    ops.insertParagraphAfter(s.blocks[0]!.id)
+    const gap = s.blocks[1]!
+    const para = s.blocks[2]!
+    expect(ops.mergeBlock(para, fakeView('', 0, true))).toBe(false)
+    expect(focusCalls).toHaveLength(0)
+    expect(s.originals.has(para.id)).toBe(true)
+    expect(ops.mergeBlock(para, fakeView(''))).toBe(true)
+    expect(s.originals.has(para.id)).toBe(false)
+    expect(s.originals.has(gap.id)).toBe(false)
+    expect(serialize(s.blocks)).toBe('甲\n')
+  })
+
   test('块首空段 Backspace：吃掉前面的缝并与上一内容块合并', () => {
     const s = makeSession('甲\n')
     const { ops, focusCalls } = makeOps(s)

@@ -1,6 +1,6 @@
 // 源码档期间「尾巴解析」的行为回归。
 //
-// 长文档的首屏之后由 pumpParser 按时间片续解析。切进源码档时解析不能停：
+// 长文档的首屏之后由 progressiveParse 按时间片续解析。切进源码档时必须暂停：
 //   - 继续跑的 paintFresh 会把块元素塞进 #content（源码档里块 DOM 不该出现）；
 //   - commitSourceView / restoreWholeDocument 用整篇重解析换掉块表后，
 //     旧 parser 还活着，会把旧文本的块 append 到新表尾——保存时就是重复内容。

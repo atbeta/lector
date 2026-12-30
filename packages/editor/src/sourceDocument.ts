@@ -52,7 +52,7 @@ export function createSourceEditor({
    *
    * 切档会 destroy 掉 CM，历史跟着走。用户的心智是「我刚删了东西，切个档
    * 再按 ⌘Z 应该能撤回」——所以只要正文没被别人改动过，就把这份状态接回去，
-   * 和块档的 blockHistory 是同一套做法。
+   * 和 editorHistory 保存失焦块的状态是同一套做法。
    */
   let savedState: EditorState | null = null
 

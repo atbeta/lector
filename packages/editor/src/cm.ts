@@ -192,24 +192,6 @@ export function formatSelection(
   else applyWrap(view, '[', undefined, 'url')
 }
 
-/**
- * 兜底重做的公共入口（Mod-Shift-z / Mod-y 共用）。
- *
- * CM 自己的重做栈还有东西就**自己放**——不要指望 historyKeymap 接走：
- * 它的 ⇧⌘Z 只在 mac 注册（`{ key: "Mod-y", mac: "Mod-Shift-z" }`）、
- * Ctrl+Shift+Z 只在 Linux 注册（`{ linux: "Ctrl-Shift-z" }`），
- * **Windows 只有 Ctrl+Y**。让位的结果就是 Windows 上 Ctrl+Shift+Z 彻底没反应
- * （用户实测：撤销之后按 ⇧ 组合键，一个字都不回来）。
- *
- * 见底了才推迟到键盘事件走完后调 onRedoFallback。推迟的理由同 Mod-z：
- * 重放可能拆掉当前聚焦的块或重建块表，中途销毁 CM 会让它在已拆掉的 DOM 上继续跑。
- */
-function redoFallback(view: EditorView, config: EditorialConfig): boolean {
-  if (redoDepth(view.state) > 0) return cmRedo(view)
-  window.setTimeout(() => config.onRedoFallback?.(), 0)
-  return true
-}
-
 function lineNumberExt(on: boolean | undefined): Extension {
   return on ? lineNumbers() : []
 }
@@ -259,13 +241,40 @@ export function mountEditor(
   onChange: (text: string) => void,
   config: EditorialConfig,
 ): CmHandle {
+  let disposed = false
+  // 兜底操作可能重建块表，要等当前键盘事件结束。切档、换文件后旧按键也随视图失效。
+  function deferHistory(action: (() => boolean) | undefined): void {
+    if (!action) return
+    window.setTimeout(() => {
+      if (!disposed) action()
+    }, 0)
+  }
+
+  /**
+   * 兜底重做的公共入口（Mod-Shift-z / Mod-y 共用）。
+   *
+   * CM 自己的重做栈还有东西就**自己放**——不要指望 historyKeymap 接走：
+   * 它的 ⇧⌘Z 只在 mac 注册（`{ key: "Mod-y", mac: "Mod-Shift-z" }`）、
+   * Ctrl+Shift+Z 只在 Linux 注册（`{ linux: "Ctrl-Shift-z" }`），
+   * **Windows 只有 Ctrl+Y**。让位的结果就是 Windows 上 Ctrl+Shift+Z 彻底没反应
+   * （用户实测：撤销之后按 ⇧ 组合键，一个字都不回来）。
+   *
+   * 见底了才推迟到键盘事件走完后调 onRedoFallback。推迟的理由同 Mod-z：
+   * 重放可能拆掉当前聚焦的块或重建块表，中途销毁 CM 会让它在已拆掉的 DOM 上继续跑。
+   */
+  function redoFallback(view: EditorView): boolean {
+    if (redoDepth(view.state) > 0) return cmRedo(view)
+    deferHistory(config.onRedoFallback)
+    return true
+  }
+
   const extensions: Extension[] = [
     // codeLanguages：围栏内代码按 info string（```ts / ```python…）挂对应语言的
     // 解析器，编辑态与阅读态（Prism）同一覆盖面。language-data 按需懒加载，
     // 只有真正聚焦到某语言的块才会载入那个解析器；token 色走下面的 syntaxHigh，
     // 与阅读态同一套 --code-* 变量。
     config.language ?? markdown({ codeLanguages: languages }),
-    // 代码块编辑态行号：与阅读态 gutter 同一设置开关（documentEditor 传入）
+    // 代码块编辑态行号：与阅读态 gutter 同一设置开关（focusedBlock 传入）
     lineNumberExt(config.lineNumbers),
     history(),
     keymap.of([...defaultKeymap, ...historyKeymap]),
@@ -339,18 +348,18 @@ export function mountEditor(
             //
             // 必须等这一记键盘事件走完再动手：撤掉的可能正是当前聚焦的这个块，
             // 中途销毁 CM 会让它继续在自己已经被拆掉的 DOM 上跑。
-            window.setTimeout(() => config.onUndoFallback?.(), 0)
+            deferHistory(config.onUndoFallback)
             return true
           },
         },
         {
           key: 'Mod-Shift-z',
-          run: (view) => redoFallback(view, config),
+          run: (view) => redoFallback(view),
         },
         {
           // 非 mac 平台的重做多按 Ctrl+Y；mac 上它是「没有这个动作」，不接管。
           key: 'Mod-y',
-          run: (view) => (isMacLike() ? false : redoFallback(view, config)),
+          run: (view) => (isMacLike() ? false : redoFallback(view)),
         },
         {
           key: 'Enter',
@@ -435,7 +444,10 @@ export function mountEditor(
   })
   return {
     view,
-    destroy: () => view.destroy(),
+    destroy: () => {
+      disposed = true
+      view.destroy()
+    },
     applyFind: (hits, current) => {
       if (config.wholeDocument) applyFindHits(view, hits, current)
     },

@@ -6,7 +6,7 @@ import { openAppearancePop } from './appearancePop.ts'
 import { mountTitlebarInset } from './chrome.ts'
 import { openShortcutsPanel } from './shortcutsPanel.ts'
 import { classifyHref, openHref, shouldHandleLinkClick, shouldOpenHref } from './linkOpen.ts'
-import { VIEW_MODES } from './editorChrome.ts'
+import { VIEW_MODES, nextViewMode } from './viewMode.ts'
 import { tablePositionAt } from './tableEditor.ts'
 import { resolveShortcut } from './shortcutDispatch.ts'
 import type { DocumentEditor } from './documentEditor.ts'
@@ -20,15 +20,13 @@ import type { createReadingPositionController } from './readingPositionControlle
 interface AppBindingsDeps {
   editor: Pick<
     DocumentEditor,
-    'getSession' | 'getCmView' | 'focusBlock' | 'defocus' | 'openFind' | 'operations' | 'undo' | 'redo'
+    | 'getViewMode' | 'setViewMode' | 'getSession' | 'getCmView' | 'focusBlock'
+    | 'defocus' | 'openFind' | 'operations' | 'undo' | 'redo'
   >
   files: Pick<FileController, 'openFromShellOrDialog' | 'persistToDisk' | 'saveAsFlow' | 'newDocument' | 'closeFile' | 'reloadFromDisk' | 'openDefaultApp' | 'revealCurrent'>
   chrome: Pick<
     EditorChrome,
     | 'elements'
-    | 'getViewMode'
-    | 'setViewMode'
-    | 'toggleMode'
     | 'runExportPdf'
     | 'renderStatus'
     | 'setStatusActions'
@@ -80,7 +78,7 @@ export function bindAppEvents({ editor, files, chrome, outline, menus, insertIma
       // 分档见 linkOpen.ts：阅读档直接点就开；编辑/源码档要 Cmd/Ctrl，
       // 不加修饰键就**不 return**，落到下面的聚焦逻辑——在那一档里点链接的第一含义
       // 是「进这一块改」，跟点块里别的地方是同一件事。
-      if (shouldOpenHref(kind, chrome.getViewMode(), e.metaKey || e.ctrlKey)) {
+      if (shouldOpenHref(kind, editor.getViewMode(), e.metaKey || e.ctrlKey)) {
         // 锚点跳转的搜索范围限定在链接所在的预览根（编辑态块里也有标题预览）
         void openHref(
           kind,
@@ -118,7 +116,7 @@ export function bindAppEvents({ editor, files, chrome, outline, menus, insertIma
     }
     // 只读模式：块点击不抢 focus，只在末车是「点上」时（mermaid 容器、表格预览）交给各自处理。
     // 表格预览在只读下不打开（想改就进编辑模式），别在读路径上引另一个跳转。
-    if (chrome.getViewMode() === 'read') {
+    if (editor.getViewMode() === 'read') {
       return
     }
     const target = (e.target as HTMLElement).closest<HTMLElement>('.block:not(.gap)')
@@ -133,7 +131,7 @@ export function bindAppEvents({ editor, files, chrome, outline, menus, insertIma
     // **只在「编辑」档**：源码档的承诺是「每个块都以源码呈现，点它改它的源码」，
     // 在那一档弹出网格面板会打断这个承诺——用户点表格想看源码，却拿到一个面板。
     const block = editor.getSession().blocks.find((b) => b.id === id)
-    if (block?.kind === 'table' && chrome.getViewMode() === 'edit') {
+    if (block?.kind === 'table' && editor.getViewMode() === 'edit') {
       // 从网格切到块源码后，定位光标和选区都由 CodeMirror 接管。
       if (editor.getSession().focusedId === id) return
       editor.operations.openTableForBlock(block, tablePositionAt(e.target))
@@ -276,10 +274,10 @@ export function bindAppEvents({ editor, files, chrome, outline, menus, insertIma
         openShortcutsPanel()
         break
       case 'cycle-mode':
-        chrome.toggleMode()
+        void editor.setViewMode(nextViewMode(editor.getViewMode()))
         break
       case 'set-mode':
-        chrome.setViewMode(VIEW_MODES[action.index]!)
+        void editor.setViewMode(VIEW_MODES[action.index]!)
         break
     }
   })
@@ -317,7 +315,7 @@ export function bindAppEvents({ editor, files, chrome, outline, menus, insertIma
   // files 与 settings——chrome 自己不引它们（避免循环依赖），只收回调。
   chrome.setStatusActions({
     onSaveNow: () => void files.persistToDisk(),
-    onBackToRead: () => chrome.setViewMode('read'),
+    onBackToRead: () => void editor.setViewMode('read'),
     onZoomReset: () => resetUiZoom(),
   })
   // 缩放变了要刷新读数：applyVars 是缩放的唯一咽喉，回调挂它。只重画状态行，

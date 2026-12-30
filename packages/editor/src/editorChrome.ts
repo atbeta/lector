@@ -7,7 +7,8 @@ import { showDialog } from './dialog.ts'
 import { getSettings, setThemeMode } from './settings.ts'
 import { showToast } from './feedback.ts'
 import { setWindowDocName } from './windowTitle.ts'
-import type { DocumentSession } from './documentSession.ts'
+import type { DocumentEditor } from './documentEditor.ts'
+import { VIEW_MODES, type ViewMode } from './viewMode.ts'
 
 // ───────────── 三视图模式 read / edit / source ─────────────
 //
@@ -22,20 +23,12 @@ import type { DocumentSession } from './documentSession.ts'
 // 「我现在在哪一档」；而且第三档叫「分屏」——屏幕上并没有第二条栏，
 // 名字在承诺一件不存在的事。名字与档位一起改掉：阅读 / 编辑 / 源码。
 // 宽窗口显示图标与名称，窄窗口只留图标；名字始终在悬停和读屏里。
-// 状态走 html[data-mode]——样式 / 点击 / 快捷键都只看这一个属性。
+// 将编辑器档位同步到 html[data-mode] 与分段控件。
 // 快捷键：⌘1 / ⌘2 / ⌘3 直选，⌘E 循环。
-export type ViewMode = 'read' | 'edit' | 'source'
-
-/** 顺序 = 分段控件里的顺序 = ⌘1/⌘2/⌘3 的顺序。 */
-export const VIEW_MODES: readonly ViewMode[] = ['read', 'edit', 'source']
 const VIEW_ICON: Record<ViewMode, string> = { read: 'book', edit: 'pencil', source: 'code' }
 
 function viewLabel(m: ViewMode): string {
   return m === 'read' ? t('modeLabelRead') : m === 'edit' ? t('modeLabelEdit') : t('modeLabelSource')
-}
-
-function nextViewMode(m: ViewMode): ViewMode {
-  return VIEW_MODES[(VIEW_MODES.indexOf(m) + 1) % VIEW_MODES.length]!
 }
 
 /** 源码档整篇文本的状态行。不走 mdast：打字时不能整篇重解析。 */
@@ -61,25 +54,21 @@ function liveHeadingCount(text: string): number {
   return n
 }
 
-interface EditorChromeDeps {
-  getSession(): Readonly<DocumentSession>
-  isLarge(): boolean
-  getLargeInfo(): { bytes: number; totalLines: number; words: number | null }
-  defocus(): void
-  render(): Promise<void>
-  /** 源码档整篇 CM 的当前文本。不在源码档时是 null，状态行继续按块算。 */
-  sourcePlainText(): string | null
-}
+type EditorChromeDeps = Pick<
+  DocumentEditor,
+  'getSession' | 'isLarge' | 'getLargeInfo' | 'defocus' | 'getViewMode' | 'setViewMode' | 'sourcePlainText'
+> & { contentEl: HTMLElement }
 
 export function createEditorChrome({
+  contentEl,
   getSession,
   isLarge,
   getLargeInfo,
   defocus,
-  render,
+  getViewMode,
+  setViewMode,
   sourcePlainText,
 }: EditorChromeDeps) {
-  const contentEl = document.getElementById('content')!
   const dirtyDot = document.getElementById('dirty-dot')!
   const fileNameEl = document.getElementById('file-name')!
 
@@ -111,8 +100,6 @@ export function createEditorChrome({
     }
   }
 
-  let viewMode: ViewMode = 'read'
-
   /**
    * 分段控件：三档常驻，当前档常亮。
    * 宽窗口直接写出模式名；空间不足时 CSS 收起文字，保留同一组图标。
@@ -137,12 +124,13 @@ export function createEditorChrome({
       label.textContent = viewLabel(m)
       label.setAttribute('aria-hidden', 'true')
       btn.append(icon, label)
-      btn.addEventListener('click', () => setViewMode(m))
+      btn.addEventListener('click', () => void setViewMode(m))
       modeSwitchEl.appendChild(btn)
     }
   }
 
   function applyModeUI(): void {
+    const viewMode = getViewMode()
     document.documentElement.dataset.mode = viewMode
     for (const btn of modeSwitchEl.querySelectorAll<HTMLButtonElement>('.mode-opt')) {
       const on = btn.dataset.mode === viewMode
@@ -186,27 +174,6 @@ export function createEditorChrome({
     saveBtn.dataset.tip = canSave ? t('saveAria') : t('saveNothing')
   }
 
-  function setViewMode(next: ViewMode): void {
-    // 大文件只有纯文本可编：没有块可渲染，切档只会切出空画面，直接锁在源码档。
-    if (isLarge() && next !== 'source') return
-    if (viewMode === next) return
-    const prev = viewMode
-    viewMode = next
-    if (next === 'read') {
-      // 退出可编辑态：清 focus，否则那个块仍作为 CM 嵌着，下次回 read 还在
-      defocus()
-    }
-    applyModeUI()
-    // 源码与预览是两套渲染，来去都要重画
-    if (next === 'source' || prev === 'source') void render()
-  }
-
-  function toggleMode(): void {
-    setViewMode(nextViewMode(viewMode))
-  }
-
-
-
   /**
    * 状态行：文档的一行自述。
    *
@@ -248,6 +215,7 @@ export function createEditorChrome({
   }
 
   function renderStatusNow() {
+    const viewMode = getViewMode()
     // 项目之间补一个空格字符：视觉间隔由 CSS gap 负责，
     // 但读屏与「选中状态行复制」拿到的是 textContent，不能连成一串。
     // 可点项用 <button>：语义正确、Tab/Enter/Space 免费、有焦点环。
@@ -426,13 +394,6 @@ export function createEditorChrome({
     setWindowDocName(baseName(path))
   }
 
-  function forceSourceMode(): void {
-    if (viewMode !== 'source') {
-      viewMode = 'source'
-      applyModeUI()
-    }
-  }
-
   /**
    * 导出 PDF：先退出编辑态（聚焦块显示的是 CM 源码，直接印会把源码印进去）。
    *
@@ -558,10 +519,7 @@ export function createEditorChrome({
     init,
     relabel,
     runExportPdf,
-    getViewMode: () => viewMode,
-    setViewMode,
-    toggleMode,
-    forceSourceMode,
+    applyModeUI,
     refreshSaveButton,
     renderStatus,
     scheduleRenderStatus,

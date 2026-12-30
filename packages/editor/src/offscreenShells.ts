@@ -81,7 +81,9 @@ export function createOffscreenShells(host: OffscreenShellHost) {
   function ensureObserver(): IntersectionObserver {
     if (!paintObserver) {
       paintObserver = new IntersectionObserver(
-        (entries) => {
+        (entries, observer) => {
+          // disconnect 之前已排队的通知仍可能送达。不能用旧元素的 id 去画新文档。
+          if (observer !== paintObserver) return
           for (const entry of entries) {
             if (entry.isIntersecting) shellQueue.push(entry.target as HTMLElement)
           }
@@ -99,6 +101,7 @@ export function createOffscreenShells(host: OffscreenShellHost) {
     while (shellQueue.length > 0 && performance.now() - start < 10 && guard < 36) {
       const el = shellQueue.shift()!
       guard++
+      if (!shelled.has(el) || el.parentNode !== host.contentEl) continue
       const id = el.dataset.blockId
       const block = id ? host.findBlock(id) : undefined
       if (!block || host.cache.has(block.id)) {

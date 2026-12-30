@@ -11,7 +11,7 @@
 import { detectEnv, openExternal, openLink } from '@lector/shell-web'
 import { showToast } from './feedback.ts'
 import { t } from './i18n.ts'
-import type { ViewMode } from './editorChrome.ts'
+import type { ViewMode } from './viewMode.ts'
 
 export type HrefKind = 'external' | 'local' | 'anchor' | 'other'
 

@@ -4,6 +4,7 @@ import { showSvgInLightbox } from './lightbox.ts'
 import { iconSvg } from './icons.ts'
 import { t } from './i18n.ts'
 import { copyText } from './feedback.ts'
+import type { ViewMode } from './viewMode.ts'
 
 /**
  * 代码块折行偏好（notefast 同款思路，原生 TS 版）：localStorage 存开关，
@@ -159,7 +160,7 @@ function makeCodeBar(lang: string, getText: () => string, opts?: { wrap?: boolea
   return bar
 }
 
-export function decorateCodeBlock(preview: HTMLElement): void {
+export function decorateCodeBlock(preview: HTMLElement, getViewMode: () => ViewMode): void {
   const code = preview.querySelector('pre code')
   if (!code) return
   const lang = (code.className.match(/language-([\w+#-]+)/)?.[1] ?? '').toLowerCase()
@@ -199,7 +200,7 @@ export function decorateCodeBlock(preview: HTMLElement): void {
     // 编辑/源码档：不拦冒泡——点块正文的第一含义是进这一块改源码，
     // 跟点段落、点标题同一件事。已经聚焦时底下的实时预览另有灯箱。
     diagram.addEventListener('click', (e) => {
-      if (document.documentElement.dataset.mode !== 'read') return
+      if (getViewMode() !== 'read') return
       e.stopPropagation()
       const svgEl = diagram.querySelector('svg')
       if (!svgEl) return

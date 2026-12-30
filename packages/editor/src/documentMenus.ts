@@ -9,7 +9,6 @@ import { t } from './i18n.ts'
 import { mod, modShift } from './keys.ts'
 import type { DocumentEditor } from './documentEditor.ts'
 import type { FileController } from './fileController.ts'
-import type { ViewMode } from './editorChrome.ts'
 import { getSettings, setSettings } from './settings.ts'
 
 export function createDocumentMenus({
@@ -19,12 +18,11 @@ export function createDocumentMenus({
   insertImageAfter,
   insertImageAtCaret,
   contentEl,
-  getViewMode,
   exportPdf,
 }: {
   editor: Pick<
     DocumentEditor,
-    'getSession' | 'getCmView' | 'allRawText' | 'openFind' | 'operations' | 'undo' | 'redo'
+    'getViewMode' | 'getSession' | 'getCmView' | 'allRawText' | 'openFind' | 'operations' | 'undo' | 'redo'
   >
   files: Pick<FileController, 'currentDiskPath' | 'openDefaultApp' | 'openWithLabel' | 'revealCurrent' | 'closeFile'>
   imageMenuItems: (img: HTMLImageElement) => ContextMenuItem[]
@@ -33,7 +31,6 @@ export function createDocumentMenus({
   /** 选文件插入图片：落在当前光标（没聚焦块则文末）。 */
   insertImageAtCaret: () => void
   contentEl: HTMLElement
-  getViewMode: () => ViewMode
   /** 导出 PDF：实现在 editorChrome，菜单只负责把它挂进「更多文件操作」。 */
   exportPdf: () => Promise<void>
 }) {
@@ -53,7 +50,7 @@ export function createDocumentMenus({
    * 必须自己标上——所以下面每一项的 mutates 都是刻意写的，不是漏的。
    */
   function forMode(items: ContextMenuItem[]): ContextMenuItem[] {
-    if (getViewMode() !== 'read') return items
+    if (editor.getViewMode() !== 'read') return items
     const kept = items.filter((i) => !i.mutates)
     // 过滤后第一项不能还挂着分隔线，否则菜单顶上多一条横线
     if (kept.length > 0 && kept[0]!.separatorBefore) {
@@ -73,7 +70,7 @@ export function createDocumentMenus({
     }
     return [
       // 撤销/重做/剪切/粘贴都会改文档，标上 mutates：它们在阅读档结构上就到不了
-      // （阅读档没有嵌着的 CM，见 editorChrome.setViewMode 的 defocus），
+      // （阅读档没有嵌着的 CM，见 editor.setViewMode 的 defocus），
       // 标了只是让「阅读档不给改文档的动作」这条规矩没有例外可钻。
       // 撤销 / 重做走 editor 的统一入口，而不是直接叫 CM：CM 历史见底时菜单项
       // 不能是哑的（块级操作与切档快照还在），与快捷键同一条语义链。

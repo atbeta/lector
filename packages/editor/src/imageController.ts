@@ -43,7 +43,13 @@ import type { DocumentEditor } from './documentEditor.ts'
 
 export type ImageInsertRef = { type: 'caret' } | { type: 'afterBlock'; blockId: string }
 
-export function createImageController({ editor }: { editor: Pick<DocumentEditor, 'getSession' | 'focusBlock' | 'render' | 'operations' | 'insertImageMarkdownAtCaret' | 'replaceInDocument' | 'isSourceMode'> }) {
+export function createImageController({ editor }: {
+  editor: Pick<
+    DocumentEditor,
+    | 'getSession' | 'getViewMode' | 'focusBlock' | 'render' | 'operations'
+    | 'insertImageMarkdownAtCaret' | 'replaceInDocument' | 'isSourceMode'
+  >
+}) {
   /** 图片上的菜单。 */
   /**
    * 图片在正文里的归属：哪个块、块内第几张 Markdown 图。
@@ -320,7 +326,7 @@ export function createImageController({ editor }: { editor: Pick<DocumentEditor,
         // 不该先弹一个以编辑动作为主的菜单。
         // 编辑档：左键给动作菜单（"编辑源码 / 替换图片"都在那里）。
         // 右键在任何档位都还是完整菜单（另有 contextmenu 绑定）。
-        if (document.documentElement.dataset.mode === 'read') {
+        if (editor.getViewMode() === 'read') {
           e.preventDefault()
           e.stopPropagation()
           showInLightbox((target as HTMLImageElement).src, (target as HTMLImageElement).alt)

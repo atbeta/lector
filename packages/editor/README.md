@@ -4,13 +4,29 @@ IR 视图：未聚焦块自绘预览 DOM，聚焦块挂裸 CodeMirror 6 编该�
 
 ## 编辑器与文件操作
 
-- `documentEditor.ts` 管理正文、聚焦和撤销。块档、源码档和大文件档的正文读写统一走 `DocumentSurface`。
+- `documentEditor.ts` 协调文档会话和视图切换。块档、源码档和大文件档的正文读写统一走 `DocumentSurface`。
 - `documentFile.ts` 提供 `editor.file`。文件层通过 `state()` 读取值快照，通过 `captureSave()` 获取已还原 BOM 和行尾的内容。写盘成功后调用同一快照的 `commit()`，让编辑器更新基线。返回 `dirty` 表示还有未保存的后续编辑，`stale` 表示回执已失效。
 - `fileController.ts` 协调打开、重载、离开确认和窗口绑定。`documentSave.ts` 串行写盘，`recoveryController.ts` 通过 `captureDraft()` 获取草稿，`fileView.ts` 更新窗口标题、空态和外部修改提示。
 
 等待异步结果时，先用 `sameBaseline` 检查会话和磁盘基线。即使路径和时间戳相同，重开或保存也会使旧读取失效。替换正文前再检查正文修订号，或直接用 `sameFileVersion` 检查三者。用户选择保留本地改动时，只有磁盘基线变化，仍要保留待写入的草稿。
 
 在仓库根目录执行 `bun test packages/editor/test/documentFile.test.ts` 验证接口契约，执行 `bun run verify:ui -- --strict --session-only` 验证真实编辑器和草稿流程。
+
+## 聚焦块和撤销历史
+
+- `focusedBlock.ts` 负责块内 CodeMirror 的挂载、光标定位和释放。`session.focusedId` 表示待聚焦的目标。卸载时用实际挂载的块保存历史，避免拆段时把旧段的历史交给新段。保存文件沿用当前视图，保留选区和输入法组合状态。
+- `editorHistory.ts` 决定一次撤销或重做交给谁。失焦块的历史只在原文匹配时接回，切档时在旧承载卸载前结算快照，换文件时清空。每个 CM 销毁后，它排队的撤销和重做也随之失效。
+- `blockOperations.ts` 修改块表，向 `operationHistory.ts` 登记操作。结构操作依赖块对象，块表重建时必须丢弃。切档快照按整篇原文还原。两类操作共用一条重做栈，重放前先检查正文基线。
+
+执行 `bun test packages/editor/test/editorHistory.test.ts packages/editor/test/blockOperations.test.ts` 验证历史顺序和块操作。浏览器会话测试覆盖快速切段、中文组合输入时保存和跨文件延迟按键。
+
+## 长文解析和块绘制
+
+- `progressiveParse.ts` 维护分片进度、占位原文和各块的磁盘基线。结构编辑前用 `flush()` 同步排空剩余片段，避免在过期的切片边界上插入新块。
+- `blockRenderer.ts` 管理块元素、绘制缓存、屏外占位和布局测量。普通时间片只追加尾部，文末定义引发的中段替换按块表顺序重新对齐 DOM。
+- `documentEditor.ts` 协调切档和换文档。绘制开始时暂停解析，最后一轮屏外占位挂完才能恢复。切到源码档时用 `detach()` 保留预览，原文未改就接着解析。重建块表或换文档时取消旧解析任务。
+
+执行 `bun test packages/editor/test/progressiveParse.test.ts` 可独立验证调度。浏览器会话测试另行检查长文的块顺序、存盘字节和跨文档焦点。
 
 ## 视图模式（三档，名字已锁定）
 
@@ -22,13 +38,17 @@ IR 视图：未聚焦块自绘预览 DOM，聚焦块挂裸 CodeMirror 6 编该�
 | 编辑 | `edit` | 预览 + 点块就地改源码 |
 | 源码 | `source` | 整篇源码在同一个 CodeMirror 实例中编辑 |
 
+`main.ts` 先用正文容器创建编辑器，再把读写接口传给顶栏、大纲和阅读位置控制器。
+各控制器可以在构造时读取编辑器。首次加载文档前，通过 `editor.subscribeView()` 接入视图更新。
+文件控制器单独订阅正文变更，刷新视图不会触发草稿写入。
+
 三条约束：
 
 1. **不要叫「分屏」**。它从来没有第二条栏——旧版的「分屏」档就是「预览 + 点块编辑」，
    名字在承诺一件不存在的事。真正的并排分栏与本产品「一个文档一个窗口」的模型冲突，
    要做也是另一个功能，不要借这个名字塞进视图档位。
-2. **状态只有一个真相**：`html[data-mode]`。样式、点击、快捷键都读它，
-   分段控件的选中态由 JS 跟着它走，不允许第二处状态。
+2. **档位由编辑器持有**。点击、菜单、快捷键和文档加载都走 `editor.getViewMode()` /
+   `editor.setViewMode()`。顶栏将当前档位同步到分段控件和供样式使用的 `html[data-mode]`。
 3. **热键冲突**：块内的裸 CM 会接管它认识的键（`Mod-e` 行内代码、`Mod-b` 粗体…）
    并 `preventDefault`，而全局快捷键挂在 window 冒泡阶段。全局 handler 第一行必须
    `if (e.defaultPrevented) return`，否则 Windows 上 `Ctrl+E` 会既加行内代码又切档。

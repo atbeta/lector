@@ -1,0 +1,115 @@
+import { undo as cmUndo, redo as cmRedo, undoDepth, redoDepth } from '@codemirror/commands'
+import type { EditorState } from '@codemirror/state'
+import type { BlockView } from '@lector/core'
+import type { DocumentSurface } from './documentSurface.ts'
+import type { BlockOperations } from './blockOperations.ts'
+import { reusableHistory } from './cm.ts'
+
+type Direction = 'undo' | 'redo'
+
+interface HistoryHost {
+  surface(): Pick<DocumentSurface, 'kind' | 'saveText' | 'undoHistory' | 'redoHistory'>
+  operations: Pick<BlockOperations,
+    | 'undoBlockOp' | 'undoModeSwitch' | 'redoFallback' | 'pushModeSwitchUndo'
+    | 'clearUndo' | 'discardBlockOps' | 'setBlockRaw'
+  >
+  findBlock(id: string): BlockView | undefined
+  reveal(id: string): void
+  onEmpty(direction: Direction): void
+}
+
+/** 每个编辑器一份。已挂载的 CM 自己维护历史，失焦后才把状态交到这里。 */
+export function createEditorHistory({ surface, operations, findBlock, reveal, onEmpty }: HistoryHost) {
+  const saved = new Map<string, EditorState>()
+  let lastEditedId: string | null = null
+  let modeStart: string | null = null
+
+  function forget(id: string): void {
+    saved.delete(id)
+    if (id === lastEditedId) lastEditedId = null
+  }
+
+  function take(block: BlockView): EditorState | undefined {
+    const state = reusableHistory(saved.get(block.id), block.raw)
+    // 挂载期间不保留第二份可操作的历史。原文被替换时也不能再回放旧状态。
+    if (state) saved.delete(block.id)
+    else forget(block.id)
+    return state
+  }
+
+  function retain(ids: ReadonlySet<string>): void {
+    for (const id of saved.keys()) if (!ids.has(id)) forget(id)
+  }
+
+  /** 不搬动焦点，直接在刚编辑过的块的 EditorState 上执行命令。 */
+  function stepDetached(direction: Direction): boolean {
+    const id = lastEditedId
+    if (!id || !saved.has(id) || surface().kind !== 'blocks') return false
+    const block = findBlock(id)
+    const state = block && reusableHistory(saved.get(id), block.raw)
+    if (!block || !state) {
+      forget(id)
+      return false
+    }
+    const depth = direction === 'undo' ? undoDepth : redoDepth
+    if (depth(state) === 0) return false
+    const step = direction === 'undo' ? cmUndo : cmRedo
+    let next = state
+    if (!step({ state, dispatch: tr => { next = tr.state } })) return false
+    saved.set(id, next)
+    operations.setBlockRaw(block, next.doc.toString())
+    reveal(id)
+    return true
+  }
+
+  function empty(direction: Direction): false {
+    onEmpty(direction)
+    return false
+  }
+
+  // 块表重建时会丢弃旧结构操作，因此仍有效的结构操作总比切档快照新。
+  function undoFallback(): boolean {
+    return operations.undoBlockOp() || operations.undoModeSwitch() || stepDetached('undo') || empty('undo')
+  }
+
+  function redoFallback(): boolean {
+    return operations.redoFallback() || stepDetached('redo') || empty('redo')
+  }
+
+  function undo(): boolean {
+    return surface().undoHistory() || undoFallback()
+  }
+
+  // 兜底操作最后被撤掉，优先重放。所有来源都为空时才提示一次。
+  function redo(): boolean {
+    return operations.redoFallback() || surface().redoHistory() || stepDetached('redo') || empty('redo')
+  }
+
+  function beginMode(text: string): void {
+    modeStart = text
+  }
+
+  /** 旧承载还在时结算，切档快照存的是进入该档时的原文。 */
+  function settleMode(): void {
+    const now = surface().saveText()
+    if (modeStart !== null && modeStart !== now) operations.pushModeSwitchUndo(modeStart)
+    modeStart = now
+  }
+
+  function reset(): void {
+    saved.clear()
+    lastEditedId = null
+    modeStart = null
+    operations.clearUndo()
+  }
+
+  return {
+    take, forget, retain, reset,
+    remember(id: string, state: EditorState) { saved.set(id, state) },
+    edited(id: string) { lastEditedId = id },
+    beginMode, settleMode, discardBlockOps: operations.discardBlockOps,
+    undo, redo, undoFallback, redoFallback,
+  }
+}
+
+export type EditorHistory = ReturnType<typeof createEditorHistory>

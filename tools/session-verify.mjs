@@ -7,11 +7,12 @@ const browser = await launchBrowser()
 if (!browser) exitSkipped('文档生命周期', process.argv.includes('--strict'))
 const url = process.argv[2] ?? 'http://localhost:5199/'
 
-async function verify(name, test) {
+async function verify(name, test, beforeNavigation) {
   const page = await browser.newPage()
   const errors = []
   page.on('pageerror', e => errors.push(String(e)))
   try {
+    await beforeNavigation?.(page)
     await page.goto(url + '?doc=empty')
     await page.evaluate(mountControllers)
     await test(page)
@@ -23,6 +24,347 @@ async function verify(name, test) {
   } finally {
     await page.close()
   }
+}
+
+// 在真实入口装配时立即读取依赖，防止构造函数只能靠延迟调用躲过未初始化的变量。
+async function probeStartup(page) {
+  const probes = [
+    ['editorChrome', 'createEditorChrome', '[deps.getSession().source, deps.isLarge(), deps.sourcePlainText(), deps.getViewMode()]'],
+    ['outline', 'createOutline', '[deps.getBlocks().length, deps.isLargeDocument(), deps.isSourceDocument()]'],
+    ['readingPositionController', 'createReadingPositionController', '[deps.getPath() ?? null, !!deps.getScroller()]'],
+  ]
+  for (const [module, factory, read] of probes) {
+    await page.route('**/src/' + module + '.ts', route => {
+      const original = './' + module + '.ts?startup-probe'
+      return route.fulfill({
+        contentType: 'text/javascript',
+        body: `
+          export * from '${original}'
+          import { ${factory} as create } from '${original}'
+          export function ${factory}(deps) {
+            window.__initial ??= {}
+            window.__initial.${module} = ${read}
+            return create(deps)
+          }
+        `,
+      })
+    })
+  }
+}
+
+await verify('顶栏、大纲和阅读位置在构造时即可读取当前编辑器', async page => {
+  const initial = await page.evaluate(() => window.__initial)
+  assert.deepEqual(initial?.editorChrome, [null, false, null, 'read'])
+  assert.deepEqual(initial?.outline, [0, false, false])
+  assert.deepEqual(initial?.readingPositionController, [null, true])
+  await page.waitForSelector('.empty-new', { timeout: 3000 })
+  assert.equal(await page.locator('.mode-opt[aria-checked="true"]').getAttribute('data-mode'), 'read')
+}, probeStartup)
+
+await verify('新建文档、顶栏按钮和快捷键共用同一个档位', async page => {
+  const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
+  const checkMode = async expected => {
+    const state = await page.evaluate(() => [
+      document.documentElement.dataset.mode,
+      ...Array.from(document.querySelectorAll('.mode-opt[aria-checked="true"]'), el => el.dataset.mode),
+    ])
+    assert.deepEqual(state, [expected, expected])
+  }
+  await page.click('.empty-new', { timeout: 3000 })
+  await page.waitForSelector('#content .cm-content', { timeout: 3000 })
+  await checkMode('edit')
+  await page.click('.mode-opt[data-mode="read"]', { timeout: 3000 })
+  await checkMode('read')
+  assert.equal(await page.locator('#content .cm-content').count(), 0)
+  await page.keyboard.press(mod + '+e')
+  await checkMode('edit')
+  await page.keyboard.press(mod + '+3')
+  await checkMode('source')
+  assert.equal(await page.locator('#content .cm-content').count(), 1)
+  await page.keyboard.press(mod + '+1')
+  await checkMode('read')
+  assert.equal(await page.locator('#content .cm-content').count(), 0)
+})
+
+await verify('编辑器可独立切档，订阅随实例隔离，退订后不再通知', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files, getViewMode, setMode } = window.__it
+    const modes = []
+    const dirty = []
+    await setMode('edit')
+    const detach = editor.subscribeView({
+      onModeChange: () => modes.push(getViewMode()),
+      onDirty: () => dirty.push(editor.getSession().dirty),
+      refreshOutline() {}, resetOutline() {}, renderOutline() {},
+      restoreReadingPosition() {}, scheduleRecordPosition() {}, onStatus() {},
+    })
+    files.loadSession('/review/large.md', 'large', 1, 22_000_000)
+    const scroller = editor.activeScroller()
+    await setMode('read')
+    await setMode('edit')
+    const locked = [getViewMode(), editor.isLarge(), !!scroller && scroller === editor.activeScroller(), editor.allRawText()]
+    files.loadSession('/review/blank.md', '', 2)
+    const blank = [getViewMode(), editor.isLarge(), editor.isSourceMode(), editor.getSession().dirty]
+    const latestDirty = dirty.at(-1)
+    detach()
+    detach()
+    const count = dirty.length
+    await setMode('source')
+    editor.getCmView().dispatch({ changes: { from: 0, insert: 'new' } })
+    return { modes, locked, blank, latestDirty, detached: dirty.length === count,
+      after: [getViewMode(), editor.getSession().dirty, document.documentElement.dataset.mode] }
+  })
+  assert.deepEqual(result, {
+    modes: ['source', 'edit'], locked: ['source', true, true, 'large'],
+    blank: ['edit', false, false, false], latestDirty: false, detached: true,
+    after: ['source', true, 'read'],
+  })
+})
+
+await verify('长文连续重画后切源码档，原样切回只恢复一次尾部解析', async page => {
+  // 文末定义会让第二遍解析替换文首的引用块，页面也必须保持原顺序。
+  const raw = '[文首][link]\n\n' + ('## 标题\n\n' + '正文'.repeat(240) + '\n\n').repeat(300)
+    + '[link]: https://example.com/\n'
+  const paused = await page.evaluate(async raw => {
+    const { editor, files, contentEl, setMode } = window.__it
+    files.loadSession('/review/tail.md', raw)
+    const before = editor.getSession().blocks.length
+    await Promise.all([editor.render(), editor.render(), setMode('source')])
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    const blocks = editor.getSession().blocks
+    return [blocks.length === before, blocks.at(-1)?.kind, contentEl.querySelectorAll(':scope > .block').length]
+  }, raw)
+  assert.deepEqual(paused, [true, 'pending', 0])
+  await page.evaluate(() => window.__it.setMode('read'))
+  await page.waitForFunction(() => !window.__it.editor.getSession().blocks.some(b => b.kind === 'pending'),
+    null, { timeout: 6000 })
+  const finished = await page.evaluate(async raw => {
+    const { editor, contentEl, files, saveCalls } = window.__it
+    const nodes = contentEl.querySelectorAll(':scope > .block')
+    const { blocks, dirty } = editor.getSession()
+    const ordered = nodes.length === blocks.length && blocks.every((b, i) => editor.getBlockElement(b.id) === nodes[i])
+    const first = nodes[0]?.querySelector('a')?.textContent
+    await files.persistToDisk(true)
+    return { ordered, first, dirty, identical: saveCalls[0]?.text === raw }
+  }, raw)
+  assert.deepEqual(finished, { ordered: true, first: '文首', dirty: false, identical: true })
+})
+
+await verify('文末定义触发重排时保留正在输入的 CM、选区和原文件编码', async page => {
+  const para = '这一段测试内容。'.repeat(75) + '\r\n\r\n'
+  const raw = '\uFEFF[开头][link]\r\n\r\n' + para.repeat(40) + '编辑中\r\n\r\n'
+    + para.repeat(260) + '[link]: https://example.com/\r\n'
+  await page.evaluate(async raw => {
+    const { editor, files, setMode } = window.__it
+    await setMode('edit')
+    files.loadSession('/review/order.md', raw)
+    const blocks = editor.getSession().blocks
+    if (!blocks.some(b => b.kind === 'pending')) throw Error('文档没有进入分片解析')
+    editor.focusBlock(blocks.find(b => b.raw === '编辑中').id, { mode: 'end' })
+    const view = editor.getCmView()
+    window.initialView = view
+    const pos = view.state.doc.length
+    view.dispatch({ changes: { from: pos, insert: '!' }, selection: { anchor: pos + 1 } })
+  }, raw)
+  await page.waitForFunction(() => !window.__it.editor.getSession().blocks.some(b => b.kind === 'pending'),
+    null, { timeout: 6000 })
+  const state = await page.evaluate(async expected => {
+    const { editor, files, saveCalls } = window.__it
+    await files.persistToDisk()
+    const view = editor.getCmView()
+    return [view === window.initialView, view.state.selection.main.head, saveCalls[0].text === expected]
+  }, raw.replace('编辑中', '编辑中!'))
+  assert.deepEqual(state, [true, 4, true])
+})
+
+await verify('屏外挂载尚未结束就换文件，迟到的块和预览不会混入新文档', async page => {
+  await page.evaluate(async () => {
+    const { editor, files } = window.__it
+    files.loadSession('/review/old.md', '旧文档\n\n'.repeat(1600))
+    const pending = editor.render()
+    files.loadSession('/review/new.md', '新文档')
+    await pending
+    await editor.render()
+  })
+  await page.waitForFunction(() => window.__it.contentEl.classList.contains('blocks-cv'), null, { timeout: 5000 })
+  const result = await page.evaluate(() => {
+    const { editor, contentEl } = window.__it
+    return [editor.allRawText(), contentEl.querySelectorAll(':scope > .block').length, contentEl.textContent]
+  })
+  assert.deepEqual(result, ['新文档', 1, '新文档'])
+})
+
+await verify('方向键跨块的延迟聚焦不能落进复用同一块 id 的新文档', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files, setMode } = window.__it
+    await setMode('edit')
+    files.loadSession('/review/first.md', 'aa\n\nbb')
+    await editor.render()
+    const first = editor.getSession().blocks[0]
+    editor.focusBlock(first.id, { mode: 'end' })
+    const right = () => {
+      const key = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })
+      editor.getCmView().contentDOM.dispatchEvent(key)
+      return key.defaultPrevented
+    }
+    const scheduled = right()
+    files.loadSession('/review/second.md', 'cc\n\ndd')
+    await editor.render()
+    editor.focusBlock(first.id, { mode: 'end' })
+    const nextTask = () => new Promise(resolve => setTimeout(resolve, 0))
+    await nextTask()
+    const before = editor.getCmView().state.doc.toString()
+    right()
+    await nextTask()
+    return [scheduled, before, editor.getCmView().state.doc.toString()]
+  })
+  assert.deepEqual(result, [true, 'cc', 'dd'])
+})
+
+await verify('拆段再合并后，原段落仍保留输入历史和光标', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files, setMode } = window.__it
+    files.loadSession('/review/split.md', '甲\n\n乙')
+    await setMode('edit')
+    const first = editor.getSession().blocks[0]
+    editor.focusBlock(first.id, { mode: 'pos', pos: 1 })
+    const view = editor.getCmView()
+    view.dispatch({ changes: { from: 1, insert: '字' }, selection: { anchor: 2 } })
+    const split = editor.operations.splitBlock(first, view)
+    await editor.render()
+    const empty = editor.getSession().blocks.find(b => b.id === editor.getSession().focusedId)
+    const merged = editor.operations.mergeBlock(empty, editor.getCmView())
+    await editor.render()
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    const pos = editor.getCmView().state.selection.main.head
+    const undo = editor.undo()
+    const afterUndo = editor.allRawText()
+    const redo = editor.redo()
+    return [split, merged, pos, undo, afterUndo, redo, editor.allRawText()]
+  })
+  assert.deepEqual(result, [true, true, 2, true, '甲\n\n乙', true, '甲字\n\n乙'])
+})
+
+await verify('源码档改动尾段后，首段继续沿用原有的块内撤销与重做', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files, setMode } = window.__it
+    files.loadSession('/review/roundtrip.md', '甲\n\n乙')
+    await setMode('edit')
+    const first = editor.getSession().blocks[0].id
+    editor.focusBlock(first)
+    editor.getCmView().dispatch({ changes: { from: 1, insert: '字' } })
+    await setMode('source')
+    const source = editor.getCmView()
+    source.dispatch({ changes: { from: source.state.doc.length, insert: '文' } })
+    await setMode('edit')
+    editor.focusBlock(first)
+    const undo = editor.undo()
+    const afterUndo = editor.allRawText()
+    return [undo, afterUndo, editor.redo(), editor.allRawText()]
+  })
+  assert.deepEqual(result, [true, '甲\n\n乙文', true, '甲字\n\n乙文'])
+})
+
+await verify('切档快照重建块表后不再重放旧删除，存盘保留 BOM 和 CRLF', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files, setMode, saveCalls } = window.__it
+    files.loadSession('/review/undo.md', '\uFEFF甲\r\n\r\n乙\r\n\r\n丙')
+    await setMode('source')
+    const source = editor.getCmView()
+    source.dispatch({ changes: { from: 1, insert: '字' } })
+    await setMode('edit')
+    editor.operations.deleteBlock(editor.getSession().blocks[0].id)
+    const texts = [editor.allRawText()]
+    for (const step of [editor.undo, editor.undo, editor.redo]) {
+      if (!step()) throw Error('历史提前耗尽')
+      await editor.render()
+      texts.push(editor.allRawText())
+    }
+    // 快照还原会重建块表，旧删除闭包仍引用原来的块对象。
+    const replayedDeletion = editor.redo()
+    await files.persistToDisk(true)
+    return [texts, replayedDeletion, saveCalls.at(-1)?.text]
+  })
+  assert.deepEqual(result, [
+    ['乙\n\n丙', '甲字\n\n乙\n\n丙', '甲\n\n乙\n\n丙', '甲字\n\n乙\n\n丙'],
+    false, '\uFEFF甲字\r\n\r\n乙\r\n\r\n丙',
+  ])
+})
+
+await verify('同一帧往返两段只挂一个编辑器，延迟定位不能覆盖最新光标', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files, setMode, contentEl } = window.__it
+    files.loadSession('/review/rapid.md', '甲\n\n乙')
+    await setMode('edit')
+    const [a, , b] = editor.getSession().blocks
+    editor.focusBlock(a.id)
+    editor.getCmView().dispatch({ changes: { from: 1, insert: '字' }, selection: { anchor: 2 } })
+    editor.focusBlock(b.id, { mode: 'end' })
+    editor.focusBlock(a.id, { mode: 'start' })
+    editor.focusBlock(a.id, { mode: 'pos', pos: 1 })
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    const view = editor.getCmView()
+    return [contentEl.querySelectorAll('.cm-editor').length, view?.hasFocus, view?.state.selection.main.head,
+      editor.undo(), editor.allRawText()]
+  })
+  assert.deepEqual(result, [1, true, 1, true, '甲\n\n乙'])
+})
+
+await verify('中文组合输入时保存保留编辑器与候选，确认后仍可继续编辑', async page => {
+  await page.evaluate(async () => {
+    const { editor, files, setMode } = window.__it
+    // 夹具默认在应用下方。Chrome 需要可见的输入区域才能接续同一轮组合输入。
+    Object.assign(window.__it.contentEl.style, { position: 'fixed', inset: '0', zIndex: '99' })
+    files.loadSession('/review/ime.md', '甲\n\n乙')
+    await setMode('edit')
+    editor.focusBlock(editor.getSession().blocks[0].id, { mode: 'pos', pos: 1 })
+  })
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('Input.imeSetComposition', { text: '拼', selectionStart: 1, selectionEnd: 1 })
+  await page.waitForFunction(() => window.__it.editor.getCmView().composing, null, { timeout: 3000 })
+  const saved = await page.evaluate(async () => {
+    const { editor, files, saveCalls } = window.__it
+    const view = editor.getCmView()
+    const split = editor.operations.splitBlock(editor.getSession().blocks[0], view)
+    await files.persistToDisk(true)
+    await editor.render()
+    return [split, editor.getCmView() === view, view.composing, saveCalls.at(-1)?.text]
+  })
+  assert.deepEqual(saved, [false, true, true, '甲拼\n\n乙'])
+  await cdp.send('Input.insertText', { text: '拼音' })
+  await page.waitForFunction(() => !window.__it.editor.getCmView().composing, null, { timeout: 3000 })
+  assert.deepEqual(await page.evaluate(() => {
+    const { editor } = window.__it
+    return [editor.allRawText(), editor.getSession().dirty, editor.getCmView().state.selection.main.head]
+  }), ['甲拼音\n\n乙', true, 3])
+})
+
+for (const [mode, redo] of [['edit', false], ['source', false], ['edit', true], ['source', true]]) {
+  const action = redo ? '重做' : '撤销'
+  await verify(mode + ' 已卸载编辑器的延迟' + action + '不能修改下一份文档', async page => {
+    const result = await page.evaluate(async ({ mode, redo }) => {
+      const { editor, files, setMode } = window.__it
+      files.loadSession('/review/old.md', '旧文档')
+      await setMode(mode)
+      if (mode === 'edit') editor.focusBlock(editor.getSession().blocks[0].id)
+      const mac = /Mac/.test(navigator.platform)
+      const key = new KeyboardEvent('keydown', {
+        key: 'z', code: 'KeyZ', metaKey: mac, ctrlKey: !mac, shiftKey: redo, bubbles: true, cancelable: true,
+      })
+      editor.getCmView().contentDOM.dispatchEvent(key)
+      files.loadSession('/review/new.md', '新文档\n\n第二段')
+      await setMode('edit')
+      editor.operations.deleteBlock(editor.getSession().blocks[0].id)
+      if (redo) editor.undo()
+      const before = editor.allRawText()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      const after = editor.allRawText()
+      return [key.defaultPrevented, before, after, redo ? editor.redo() : editor.undo(), editor.allRawText()]
+    }, { mode, redo })
+    const original = '新文档\n\n第二段'
+    const expected = redo ? original : '第二段'
+    assert.deepEqual(result, [true, expected, expected, true, redo ? '第二段' : original])
+  })
 }
 
 await verify('恢复草稿保留磁盘基线，切档再存盘', async page => {

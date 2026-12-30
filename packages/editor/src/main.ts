@@ -5,8 +5,8 @@ import { bindPreviewSettings } from './previewSettings.ts'
 import { createSidebar } from './sidebar.ts'
 import { createOutline } from './outline.ts'
 import { createReadingPositionController } from './readingPositionController.ts'
-import { createDocumentEditor, type DocumentEditor } from './documentEditor.ts'
-import { createEditorChrome, type EditorChrome } from './editorChrome.ts'
+import { createDocumentEditor } from './documentEditor.ts'
+import { createEditorChrome } from './editorChrome.ts'
 import { createFileController, type FileController } from './fileController.ts'
 import { createImageController } from './imageController.ts'
 import { createDocumentMenus } from './documentMenus.ts'
@@ -35,26 +35,19 @@ void notifyWebviewReady()
 // 全局错误兜底要最早挂上：后面这些控制器构造期一旦抛异常，也得有人接住并落日志。
 installGlobalErrorReporting()
 
-// ── 装配顺序约束（不要改） ──────────────────────────────────────────────
-// 下面这些控制器是互相引用的：chrome 的 getSession 指向 editor，outline 指向 editor，
-// editor 又反过来要 chrome 和 outline。所以声明顺序上
-// 必然存在"回调里引用了还没初始化的 const"。
-//
-// 这能成立的前提只有一条：**这些工厂在构造期不得调用传入的回调**，只允许挂起来、
-// 等组装完成后再回调。各个 createXxx 目前都遵守这条（构造期只取 DOM 与声明状态）。
-// 谁要在构造期加一句回调调用（例如 getSession() 取初始值），这里立刻就是
-// `ReferenceError: Cannot access 'editor' before initialization`，整个入口中断——
-// 真机上表现为右上角按钮消失 + 白屏。
-// 需要构造期的初始值就改成显式入参，不要顺手调回调。
-const chrome: EditorChrome = createEditorChrome({
-  getSession: () => editor.getSession(),
-  isLarge: () => editor.isLarge(),
-  getLargeInfo: () => editor.getLargeInfo(),
-  defocus: () => editor.defocus(),
-  render: () => editor.render(),
-  sourcePlainText: () => editor.sourcePlainText(),
+// 编辑器先独立创建。顶栏、大纲和阅读位置在构造期间就可以读取它。
+const contentEl = document.getElementById('content')!
+const editor = createDocumentEditor({ contentEl })
+const chrome = createEditorChrome({
+  contentEl,
+  getSession: editor.getSession,
+  isLarge: editor.isLarge,
+  getLargeInfo: editor.getLargeInfo,
+  defocus: editor.defocus,
+  getViewMode: editor.getViewMode,
+  setViewMode: editor.setViewMode,
+  sourcePlainText: editor.sourcePlainText,
 })
-const contentEl = chrome.elements.contentEl
 
 // 侧栏 = 当前文档的目录；宽窗停靠，紧凑窗口自动收起，恢复宽度后还原。
 const sidebar = createSidebar({
@@ -68,23 +61,21 @@ const outline = createOutline({
   sidebar,
   contentEl,
   getBlocks: () => editor.getSession().blocks,
-  getBlockElement: (id) => editor.getBlockElement(id),
-  isLargeDocument: () => editor.isLarge(),
-  isSourceDocument: () => editor.isSourceMode(),
+  getBlockElement: editor.getBlockElement,
+  isLargeDocument: editor.isLarge,
+  isSourceDocument: editor.isSourceMode,
 })
 
 const positions = createReadingPositionController({
   getPath: () => editor.getSession().source?.path,
-  getScroller: () => editor.activeScroller(),
-  onRestore: () => outline.updateActiveHeading(),
+  getScroller: editor.activeScroller,
+  onRestore: outline.updateActiveHeading,
 })
 
-const editor: DocumentEditor = createDocumentEditor({
-  contentEl,
-  getViewMode: () => chrome.getViewMode(),
-  setViewMode: (m) => chrome.setViewMode(m),
-  forceSourceMode: () => chrome.forceSourceMode(),
-  beforeDirty: () => outline.refresh(),
+// 视图全部就绪后接收更新，首次打开文档前完成订阅。
+editor.subscribeView({
+  onModeChange: chrome.applyModeUI,
+  refreshOutline: outline.refresh,
   onDirty: () => {
     // 保存按钮跟着脏状态亮/灭（见 refreshSaveButton）
     chrome.refreshSaveButton()
@@ -92,13 +83,13 @@ const editor: DocumentEditor = createDocumentEditor({
     // 脏指示同步到 document.title 与原生标题（macOS 红点 / Windows 前缀；内部有去重）
     setWindowDirty(editor.getSession().dirty)
   },
-  resetOutline: () => outline.reset(),
+  resetOutline: outline.reset,
   renderOutline: () => {
     if (sidebar.isOpen()) outline.renderOutline()
   },
-  restoreReadingPosition: () => positions.restoreReadingPosition(),
-  scheduleRecordPosition: () => positions.scheduleRecordPosition(),
-  onStatus: () => chrome.renderStatus(),
+  restoreReadingPosition: positions.restoreReadingPosition,
+  scheduleRecordPosition: positions.scheduleRecordPosition,
+  onStatus: chrome.renderStatus,
 })
 
 const files: FileController = createFileController({ doc: editor.file, chrome })
@@ -110,8 +101,6 @@ const menus = createDocumentMenus({
   insertImageAfter: (blockId) => void images.pickAndInsert({ type: 'afterBlock', blockId }),
   insertImageAtCaret: () => void images.pickAndInsert({ type: 'caret' }),
   contentEl,
-  // 菜单要分档：阅读档只给「读」的动作（见 documentMenus 的 forMode）
-  getViewMode: () => chrome.getViewMode(),
   // 导出 PDF 实现在 editorChrome，菜单只负责把它挂进「更多文件操作」
   exportPdf: () => chrome.runExportPdf(),
 })
@@ -209,8 +198,8 @@ void (async () => {
     sidebar,
     outline,
     positions,
-    renderStatus: () => chrome.renderStatus(),
-    getScroller: () => editor.activeScroller(),
+    renderStatus: chrome.renderStatus,
+    getScroller: editor.activeScroller,
   })
   await openStartupDocument(files)
 })()
