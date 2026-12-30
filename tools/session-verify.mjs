@@ -855,6 +855,192 @@ await verify('另存为成功后才换路径，保留新编辑和原始编码', 
   assert.deepEqual(result, [['/review/old.md', 1, true], ['/review/new.md', 'two\n', true], '\uFEFFtwo\r\n', 8])
 })
 
+await verify('打开过程中重入加载，标题、正文和文档变更通知只对应最终会话', async page => {
+  const result = await page.evaluate(() => {
+    const { files, editor, fileNameEl } = window.__it
+    const seen = []
+    window.addEventListener('lector:doc-changed', () => seen.push(fileNameEl.textContent))
+    const detach = editor.subscribeView({
+      onModeChange() {}, onDirty() {}, refreshOutline() {}, resetOutline() {}, renderOutline() {},
+      scheduleRecordPosition() {}, onStatus() {},
+      restoreReadingPosition() {
+        detach()
+        files.loadSession('/review/final.md', 'final')
+      },
+    })
+    files.loadSession('/review/first.md', 'first')
+    return [seen, fileNameEl.textContent, files.currentDiskPath(), editor.allRawText()]
+  })
+  assert.deepEqual(result, [['/review/final.md'], '/review/final.md', '/review/final.md', 'final'])
+})
+
+await verify('同一外部版本的并发通知只读取一次，取消打开后仍会刷新原文件', async page => {
+  const result = await page.evaluate(async () => {
+    const { io, files, editor } = window.__it
+    const path = '/review/original.md'
+    files.loadSession(path, 'before', 1)
+    io.detectEnv = () => 'shell'
+    let changed
+    io.onFileChanged = async handler => { changed = handler; return () => {} }
+    files.bindShellEvents()
+    const gate = Promise.withResolvers()
+    let reads = 0
+    io.pickAndRead = () => gate.promise
+    io.read = async path => { reads++; return { path, content: 'new', mtime_ms: 5 } }
+    const opening = files.openFromShellOrDialog()
+    const first = changed({ path, mtime_ms: 5 })
+    const second = changed({ path, mtime_ms: 5 })
+    const before = reads
+    gate.resolve(null)
+    await Promise.all([opening, first, second])
+    return [before, reads, editor.allRawText(), editor.file.state().mtimeMs]
+  })
+  assert.deepEqual(result, [0, 1, 'new', 5])
+})
+
+await verify('连续请求关闭窗口只弹一次确认，取消后允许重新发起', async page => {
+  const result = await page.evaluate(async () => {
+    const { io, files, editor } = window.__it
+    io.detectEnv = () => 'shell'
+    let close
+    io.onCloseRequest = async handler => { close = handler; return () => {} }
+    files.bindCloseGuard()
+    files.loadSession('/review/close.md', 'disk', 1)
+    editor.replaceInDocument('disk', 'local')
+    const first = close()
+    const second = close()
+    const buttons = document.querySelectorAll('.modal-footer .btn:not(.btn-danger):not(.btn-primary)')
+    for (const button of buttons) button.click()
+    const choices = await Promise.all([first, second])
+    const retry = close()
+    document.querySelector('.modal-footer .btn-danger').click()
+    return [buttons.length, choices, await retry]
+  })
+  assert.deepEqual(result, [1, ['stay', 'stay'], 'close'])
+})
+
+for (const action of ['closeFile', 'newDocument', 'onCloseRequest']) {
+  await verify(action + ' 离开检查后立即输入，不能丢弃未确认的新版本', async page => {
+    const result = await page.evaluate(async action => {
+      const { io, files, editor } = window.__it
+      files.loadSession('/review/typing.md', 'before', 1)
+      io.detectEnv = () => 'shell'
+      let request
+      io.onCloseRequest = async handler => { request = handler }
+      files.bindCloseGuard()
+      const pending = action === 'onCloseRequest' ? request() : files[action]()
+      editor.replaceInDocument('before', 'typed')
+      const answer = await pending
+      return [files.currentDiskPath(), editor.allRawText(), editor.file.state().dirty, answer]
+    }, action)
+    assert.deepEqual(result, ['/review/typing.md', 'typed', true, action === 'onCloseRequest' ? 'stay' : undefined])
+  })
+}
+
+await verify('换绑时旧路径收到磁盘通知，不能中断正在打开的新文档', async page => {
+  const result = await page.evaluate(async () => {
+    const { io, files, editor } = window.__it
+    const old = '/review/old.md'
+    files.loadSession(old, 'old', 1)
+    io.detectEnv = () => 'shell'
+    let changed
+    io.onFileChanged = async handler => { changed = handler }
+    files.bindShellEvents()
+    const calls = []
+    const started = Promise.withResolvers()
+    const gate = Promise.withResolvers()
+    io.bindDocument = async path => { calls.push(path); started.resolve(); return gate.promise }
+    io.pickAndRead = async () => ({ path: '/review/next.md', content: 'next', mtime_ms: 2 })
+    io.read = async path => ({ path, content: 'external', mtime_ms: 3 })
+    const opening = files.openFromShellOrDialog()
+    await started.promise
+    const watch = changed({ path: old, mtime_ms: 3 })
+    gate.resolve(true)
+    await Promise.all([opening, watch])
+    return [files.currentDiskPath(), editor.allRawText(), calls]
+  })
+  assert.deepEqual(result, ['/review/next.md', 'next', ['/review/next.md']])
+})
+
+await verify('取消外部重载后仍可选择保留本地内容，采用最新磁盘时间戳', async page => {
+  const result = await page.evaluate(async () => {
+    const { io, files, editor, saveCalls } = window.__it
+    const path = '/review/choice.md'
+    io.detectEnv = () => 'shell'
+    let changed
+    io.onFileChanged = async handler => { changed = handler }
+    files.bindShellEvents()
+    files.loadSession(path, 'old', 1)
+    editor.replaceInDocument('old', 'local')
+    await changed({ path, mtime_ms: 3 })
+    const bar = document.querySelector('.recover-bar[role="alert"]')
+    bar.querySelector('.btn-primary').click()
+    document.querySelector('.modal-footer .btn:not(.btn-danger)').click()
+    await Promise.resolve()
+    await changed({ path, mtime_ms: 7 })
+    bar.querySelector('.btn:not(.btn-primary)').click()
+    await files.persistToDisk()
+    return [saveCalls[0]?.mtimeMs, saveCalls[0]?.text]
+  })
+  assert.deepEqual(result, [7, 'local'])
+})
+
+await verify('预览环境取消选择后可以再次打开文件对话框', async page => {
+  await page.waitForSelector('#content .empty-open', { timeout: 3000 })
+  const calls = await page.evaluate(async () => {
+    let picks = 0
+    const click = HTMLInputElement.prototype.click
+    HTMLInputElement.prototype.click = function () {
+      if (this.type !== 'file') return click.call(this)
+      picks++
+      this.dispatchEvent(new Event('cancel'))
+    }
+    try {
+      const button = document.querySelector('#content .empty-open')
+      button.click()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      button.click()
+      return picks
+    } finally {
+      HTMLInputElement.prototype.click = click
+    }
+  })
+  assert.equal(calls, 2)
+})
+
+await verify('重复绑定壳事件只订阅一次，控制器释放后迟到的注册会被取消', async page => {
+  const result = await page.evaluate(async () => {
+    const { io, files, editor } = window.__it
+    io.detectEnv = () => 'shell'
+    const gate = Promise.withResolvers()
+    const bound = []
+    const released = []
+    const handlers = {}
+    for (const key of ['onOpen', 'onCloseRequest', 'onFileChanged']) {
+      io[key] = async handler => {
+        handlers[key] = handler
+        bound.push(key)
+        await gate.promise
+        return () => released.push(key)
+      }
+    }
+    files.loadSession('/review/a.md', 'current', 1)
+    io.read = async path => ({ path, content: 'new', mtime_ms: 2 })
+    files.bindShellEvents()
+    files.bindCloseGuard()
+    files.bindShellEvents()
+    files.bindCloseGuard()
+    files.dispose()
+    files.dispose()
+    gate.resolve()
+    await handlers.onOpen({ path: '/review/b.md' })
+    await handlers.onFileChanged({ path: '/review/a.md', mtime_ms: 2 })
+    return [bound.sort(), released.sort(), editor.allRawText()]
+  })
+  const events = ['onCloseRequest', 'onFileChanged', 'onOpen']
+  assert.deepEqual(result, [events, events, 'current'])
+})
+
 for (const action of ['closeFile', 'newDocument', 'onCloseRequest']) {
   await verify(action + ' 选择保存后继续输入，必须留在原文档', async page => {
     await page.evaluate(action => {

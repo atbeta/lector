@@ -24,16 +24,17 @@ export async function pickAndRead(): Promise<(OpenPayload & ReadResult) | null> 
     const path = typeof picked === 'string' ? picked : picked[0]!
     return read(path)
   }
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const input = document.createElement('input')
     input.type = 'file'
     input.accept = '.md,.markdown,.txt'
+    input.addEventListener('cancel', () => resolve(null))
     input.addEventListener('change', () => {
       const file = input.files?.[0]
       if (!file) return resolve(null)
-      void file.text().then((content) =>
-        resolve({ path: file.name, content, mtime_ms: Date.now(), byte_len: file.size }),
-      )
+      void file.text().then(content => {
+        resolve({ path: file.name, content, mtime_ms: Date.now(), byte_len: file.size })
+      }, reject)
     })
     input.click()
   })

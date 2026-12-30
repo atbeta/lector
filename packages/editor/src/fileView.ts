@@ -47,8 +47,13 @@ export function createFileView(chrome: FileChrome, actions: FileActions) {
     reload.textContent = t('externalReload')
     reload.addEventListener('click', async () => {
       if (externalBar !== bar || actions.isSaving()) return
-      hideExternalBar()
-      await actions.onReload()
+      // 成功重载由 prepareDocument 移除提示。取消、读取失败或输入变化时仍可保留本地内容。
+      reload.disabled = true
+      try {
+        await actions.onReload()
+      } finally {
+        reload.disabled = false
+      }
     })
     const keep = document.createElement('button')
     keep.type = 'button'

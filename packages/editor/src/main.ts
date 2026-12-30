@@ -156,6 +156,9 @@ if (detectEnv() === 'shell') {
 }
 files.bindShellEvents()
 files.bindCloseGuard()
+window.addEventListener('pagehide', event => {
+  if (!event.persisted) files.dispose()
+})
 
 bindPreviewSettings(editor.updatePreviewSettings)
 

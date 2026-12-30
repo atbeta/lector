@@ -8,13 +8,22 @@ IR 视图：未聚焦块自绘预览 DOM，聚焦块挂裸 CodeMirror 6 编该�
 - `documentLifecycle.ts` 负责打开、重载和关闭。打开时先按大小和首屏密度决定是否使用大文件档。长文的尾部解析任务在通知视图前就交给当前会话，避免视图回调重开文档后，旧任务才开始运行。
 - `documentModes.ts` 负责切档时交接正文、历史和块表。进入源码档时分别传入当前正文和磁盘原文。离开前先取得保留原行尾的快照，只有正文变化时才重建块表。关闭文件时直接释放旧视图和历史。
 - `documentFile.ts` 提供 `editor.file`。文件层通过 `state()` 读取值快照，通过 `captureSave()` 获取已还原 BOM 和行尾的内容。写盘成功后调用同一快照的 `commit()`，让编辑器更新基线。返回 `dirty` 表示还有未保存的后续编辑，`stale` 表示回执已失效。
-- `fileController.ts` 协调打开、重载、离开确认和窗口绑定。`documentSave.ts` 串行写盘，`recoveryController.ts` 通过 `captureDraft()` 获取草稿，`fileView.ts` 更新窗口标题、空态和外部修改提示。
+- `fileController.ts` 装配每个窗口的文件操作。会话切换完成后，只有最终生效的文档可以更新标题和检查草稿。`documentSave.ts` 串行写盘，`recoveryController.ts` 通过 `captureDraft()` 获取草稿，`fileView.ts` 更新窗口标题、空态和外部修改提示。
 
 等待异步结果时，先用 `sameBaseline` 检查会话和磁盘基线。即使路径和时间戳相同，重开或保存也会使旧读取失效。替换正文前再检查正文修订号，或直接用 `sameFileVersion` 检查三者。用户选择保留本地改动时，只有磁盘基线变化，仍要保留待写入的草稿。
 
 保存前结算聚焦块，定时草稿只读正文。写盘期间允许切档，回执由当前承载对照实际写出的快照更新基线。每次写盘只能结束自己的保存状态。
 
 在仓库根目录执行 `bun test packages/editor/test/documentLifecycle.test.ts packages/editor/test/documentFile.test.ts` 验证加载、切档和保存，执行 `bun run verify:ui -- --strict --session-only` 验证真实编辑器和草稿流程。
+
+## 打开文件、窗口换绑与外部修改
+
+- `fileOpen.ts` 统一处理文件选择、最近打开、冷启动和壳转发。读取成功后才确认是否丢弃修改。新建、关文件和关窗口共用离开检查，确认只对当时的正文版本有效。
+- `fileBinding.ts` 串行切换壳的路径、相对图片目录和监听器。若换绑期间发生编辑或用户改选其他文件，先恢复当前文档的绑定，再允许下一次换绑或保存。只有换绑成功且版本仍有效，才能丢弃旧草稿并切换正文。
+- `fileReload.ts` 处理手动重载与磁盘通知。后台通知等待正在进行的打开操作结束，再核对原会话的磁盘基线。同一版本的并发通知共用一次读取，读取期间发生编辑时保留本地内容并提示用户。
+- `fileEvents.ts` 管理壳事件和浏览器关闭保护。重复绑定只注册一次。页面退出时调用 `files.dispose()`，同时清理草稿订阅和待处理的通知。关闭单个文档时仍保留窗口订阅。
+
+执行 `bun test packages/editor/test/fileBinding.test.ts packages/editor/test/fileReload.test.ts packages/editor/test/fileEvents.test.ts` 验证换绑回滚、并发打开、外部重载和事件释放。浏览器会话测试使用可控的壳接口验证确认框、标题和实际保存内容。
 
 ## 正文读写与块内编辑
 

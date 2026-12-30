@@ -1,5 +1,9 @@
 import { createDocumentSave } from './documentSave.ts'
-import { sameBaseline, sameFileVersion, type FileDocument } from './documentFile.ts'
+import type { FileDocument } from './documentFile.ts'
+import { createFileBinding } from './fileBinding.ts'
+import { createFileOpen } from './fileOpen.ts'
+import { createFileReload } from './fileReload.ts'
+import { createFileEvents } from './fileEvents.ts'
 import {
   detectEnv,
   takePendingOpen,
@@ -7,7 +11,6 @@ import {
   pickSavePath,
   read,
   save,
-  type ReadResult,
   bindDocument,
   recentList,
   recentClear,
@@ -18,12 +21,11 @@ import {
   openWithDefault,
   revealInFolder,
 } from '@lector/shell-web'
-import { isAbsolutePath, baseName } from './paths.ts'
+import { isAbsolutePath } from './paths.ts'
 import { resolvedAppName } from './appInfo.ts'
 import { getSettings, setSettings } from './settings.ts'
 import { pushRecentApp } from '@lector/core'
 import { showToast } from './feedback.ts'
-import { confirmDiscard, showDialog } from './dialog.ts'
 import { createFileView, type FileChrome } from './fileView.ts'
 import { t } from './i18n.ts'
 import { createRecoveryController } from './recoveryController.ts'
@@ -56,70 +58,52 @@ interface FileControllerDeps {
 export function createFileController({ doc, chrome, io = defaultFileIO }: FileControllerDeps) {
   const recovery = createRecoveryController(doc)
 
+  let recentTicket = 0
+  let sessionChange = 0
   const view = createFileView(chrome, {
-    onOpen: openFromShellOrDialog,
-    onNew: newDocument,
-    onOpenRecent: openRecent,
+    onOpen: () => opening.openFromShellOrDialog(),
+    onNew: () => opening.newDocument(),
+    onOpenRecent: path => opening.openRecent(path),
     onClearRecent: clearRecentList,
     isSaving: () => doc.state().saving,
-    onReload: () => reloadFromDisk(t('externalReloaded')),
+    onReload: () => reload.reloadFromDisk(t('externalReloaded')),
     onKeep: doc.acceptDiskMtime,
   })
 
-  // 同一会话中也可能有多个读取同时在路上，只接纳最后发起的请求。
-  let readTicket = 0
-  let recentTicket = 0
+  const binding = createFileBinding({
+    state: doc.state, io,
+    onError(err) {
+      console.error('[lector] bind document', err)
+      showToast(t('openFailed'))
+    },
+  })
 
-  // 串行处理换绑，防止旧 IPC 回执或回滚覆盖下一篇文档。绑定完成后才允许首次渲染图片。
-  let binding: Promise<void> | null = null
+  const opening = createFileOpen({
+    state: doc.state, io, binding, loadSession, closeSession, renderEmptyState, discard: recovery.discard,
+    persistToDisk: () => persistToDisk(),
+    cancelReload: () => reload.cancel(),
+    showLoading() {
+      recentTicket++
+      view.showLoading()
+    },
+  })
 
-  async function replaceSession(ticket: number, path: string | null, commit: () => void): Promise<void> {
-    const version = doc.state()
-    const current = () => {
-      const now = doc.state()
-      return ticket === readTicket && sameFileVersion(version, now) && !now.saving
-    }
-    const apply = () => {
-      const { dirty, path: previous } = doc.state()
-      if (dirty && previous) recovery.discard(previous)
-      commit()
-    }
-    if (io.detectEnv() !== 'shell') {
-      if (current()) apply()
-      return
-    }
-    const bind = (target: string | null) => {
-      const disk = target !== null && isAbsolutePath(target)
-      return io.bindDocument(disk ? target : null, target !== null && !disk)
-    }
-    const run = async () => {
-      if (!current()) return
-      try {
-        if (!(await bind(path))) return
-        if (!current()) {
-          // 等待期间用户继续输入或另选文件，恢复仍在屏幕上的会话。
-          await bind(doc.state().path)
-          return
-        }
-      } catch (err) {
-        console.error('[lector] bind document', err)
-        showToast(t('openFailed'))
-        return
-      }
-      apply()
-    }
-    const done = binding ? binding.then(run, run) : run()
-    binding = done
-    try {
-      await done
-    } finally {
-      if (binding === done) binding = null
-    }
-  }
+  const reload = createFileReload({
+    state: doc.state, io, loadSession, discard: recovery.discard,
+    pendingOpen: opening.pending, cancelOpen: opening.invalidate,
+    showExternalChangeBar: view.showExternalChangeBar, notify: showToast,
+  })
+
+  const events = createFileEvents({
+    io, openPath: opening.openPath, onFileChanged: reload.onFileChanged, canCloseWindow: opening.canCloseWindow,
+    hasUnsavedChanges() {
+      const { path, dirty } = doc.state()
+      return !!path && dirty
+    },
+  })
 
   const { persistToDisk, saveAsFlow } = createDocumentSave({
-    doc, io, reloadFromDisk,
-    pendingBinding: () => binding,
+    doc, io, reloadFromDisk: reload.reloadFromDisk, pendingBinding: binding.pending,
     onSaved: (previous, path) => {
       view.hideExternalBar()
       // 首次保存和另存为由壳在写盘成功后换绑，失败保留原有绑定。
@@ -130,104 +114,40 @@ export function createFileController({ doc, chrome, io = defaultFileIO }: FileCo
     },
   })
 
-  function loadSession(path: string, raw: string, mtimeMs = Date.now(), byteLen?: number) {
-    readTicket++
+  function invalidateRequests(): number {
+    opening.invalidate()
+    reload.cancel()
     recentTicket++
+    return ++sessionChange
+  }
+
+  function loadSession(path: string, raw: string, mtimeMs = Date.now(), byteLen?: number) {
+    const change = invalidateRequests()
     recovery.reset()
     view.prepareDocument()
     doc.loadSession(path, raw, mtimeMs, byteLen)
+    // 编辑器加载会同步通知视图。若回调已换文档，旧流程不能再改标题或检查草稿。
+    if (change !== sessionChange || doc.state().path !== path) return
     recovery.inspect(path, raw)
     view.documentChanged(path)
   }
 
-  /** 所有打开入口先读成功，再针对当前版本确认是否放弃未保存改动。 */
-  async function acceptOpen(ticket: number, result: ReadResult): Promise<void> {
-    if (ticket !== readTicket) return
-    const version = doc.state()
-    if (io.detectEnv() === 'shell' && version.path === result.path) return
-    if (version.dirty && !(await confirmDiscard())) return
-    if (ticket !== readTicket || !sameFileVersion(version, doc.state())) return
-    await replaceSession(ticket, result.path, () => {
-      loadSession(result.path, result.content, result.mtime_ms, result.byte_len)
-    })
+  function closeSession(): void {
+    const change = invalidateRequests()
+    recovery.reset()
+    doc.resetDocument()
+    if (change !== sessionChange || doc.state().path) return
+    view.hideExternalBar()
+    renderEmptyState()
+    view.documentChanged(null)
   }
 
-  /**
-   * 「打开文件」：**先选文件，再动当前文档**。
-   *
-   * 旧顺序是「先清屏 → 选文件」：点开对话框的瞬间当前文档就没了（标题变回 Lector、
-   * 正文清空、侧栏下线），取消选择也回不来——脏文档还在这之前被确认丢弃过，
-   * 于是用户看到的是「我什么都没选，文章没了」。这是数据丢失级的顺序错误，不是观感问题。
-   *
-   * 对话框本身是模态的，它就是「正在打开」的反馈，不需要先把屏幕擦干净来示意。
-   * 选到文件之后才问「要不要丢弃未保存的修改」，被拒绝就原样留在原文档上。
-   */
-  let openInFlight = false
-  async function openFromShellOrDialog() {
-    // 双击/连点不该弹出两个对话框
-    if (openInFlight) return
-    openInFlight = true
-    const ticket = ++readTicket
-    try {
-      let picked: Awaited<ReturnType<typeof io.pickAndRead>> = null
-      try {
-        picked = await io.pickAndRead()
-      } catch (err) {
-        // 读失败：当前文档一个字都不动，只报一次
-        console.error('[lector] open failed', err)
-        showToast(`${t('openFailed')}：${String(err)}`)
-        return
-      }
-      // 取消选择：原样退出。不换标题、不清正文、不出空态
-      if (!picked) return
-      await acceptOpen(ticket, picked)
-    } finally {
-      openInFlight = false
-    }
-  }
-
-  /** 新建、关文档和关窗口共用同一条离开规则。弹窗和写盘期间仍可能切换文档。 */
-  async function canLeave(body: string): Promise<boolean> {
-    const version = doc.state()
-    if (version.saving) return false
-    if (!version.dirty) return true
-    const choice = await showDialog({
-      title: t('newUnsavedTitle'),
-      body,
-      actions: [
-        { id: 'cancel', label: t('cancelAction') },
-        { id: 'discard', label: t('discardAction'), danger: true },
-        { id: 'save', label: t('saveAction'), primary: true },
-      ],
-    })
-    if (!sameFileVersion(version, doc.state())) return false
-    if (choice === 'save') {
-      const saved = await persistToDisk()
-      const now = doc.state()
-      return saved && now.sessionId === version.sessionId && !now.dirty
-    }
-    return choice === 'discard'
-  }
-
-  async function newDocument(): Promise<void> {
-    const ticket = ++readTicket
-    if (!(await canLeave(t('newUnsavedBody')))) return
-    const path = t('untitledName')
-    await replaceSession(ticket, path, () => loadSession(path, ''))
-  }
-
-  async function closeFile(): Promise<void> {
-    if (!doc.state().path) return
-    const ticket = ++readTicket
-    if (!(await canLeave(t('closeUnsavedBody')))) return
-    await replaceSession(ticket, null, () => {
-      readTicket++
-      recovery.reset()
-      doc.resetDocument()
-      view.hideExternalBar()
-      renderEmptyState()
-      view.documentChanged(null)
-    })
+  function dispose(): void {
+    invalidateRequests()
+    opening.dispose()
+    events.dispose()
+    recovery.dispose()
+    view.hideExternalBar()
   }
 
   /** 当前文档的磁盘绝对路径；未命名占位路径返回 null（壳侧同样会拒绝）。 */
@@ -282,99 +202,6 @@ export function createFileController({ doc, chrome, io = defaultFileIO }: FileCo
     }
   }
 
-  async function reloadFromDisk(feedback = t('reloadedFromDisk')) {
-    const version = doc.state()
-    if (!version.path || version.saving) return
-    const ticket = ++readTicket
-    if (version.dirty) {
-      const choice = await showDialog({
-        title: t('reloadConfirmTitle'),
-        body: t('reloadConfirmBody'),
-        actions: [
-          { id: 'cancel', label: t('cancelAction') },
-          { id: 'reload', label: t('reloadAction'), danger: true },
-        ],
-      })
-      if (choice !== 'reload' || ticket !== readTicket || !sameFileVersion(version, doc.state())) return
-    }
-    try {
-      const res = await io.read(version.path)
-      const now = doc.state()
-      // 即使路径和 mtime 都没变，保存成功也会让旧读取失效。
-      if (ticket !== readTicket || !sameBaseline(version, now) || now.saving) return
-      if (version.revision !== now.revision) {
-        if (res.mtime_ms !== version.mtimeMs) view.showExternalChangeBar(res.mtime_ms)
-        return
-      }
-      if (now.dirty) recovery.discard(version.path)
-      loadSession(res.path, res.content, res.mtime_ms, res.byte_len)
-      showToast(feedback)
-    } catch {
-      if (ticket === readTicket) showToast(t('reloadFailed'))
-    }
-  }
-
-  function bindShellEvents() {
-    if (io.detectEnv() !== 'shell') return
-    // 壳把最终路径交给 web（双击 / 单实例转发）
-    void io.onOpen(async (e) => {
-      const ticket = ++readTicket
-      // 与「打开文件」同一条顺序：先把新文件读进来，再问要不要丢弃当前文档。
-      // 反过来（先确认、后读取）在读取失败时会让用户白丢一次修改决定。
-      let res: Awaited<ReturnType<typeof io.read>>
-      try {
-        res = await io.read(e.path)
-      } catch {
-        showToast(t('readFailed'))
-        return
-      }
-      await acceptOpen(ticket, res)
-    })
-    // 外部变更（watch 回调）
-    //
-    // 三种情况分开处理，因为「代价」完全不同：
-    //   1. 自己刚保存完 —— 忽略。保存会让文件变化，watcher 也会响，
-    //      没有 mtime 判据的话每次 ⌘S 都会触发一次假的「外部修改」。
-    //   2. 正文干净 —— 直接换成磁盘版本**并说明**。可丢的东西为零，
-    //      静默重载唯一的毛病是用户看到内容自己变了却不知为何。
-    //   3. 正文有未保存改动 —— 绝不自动覆盖，给可操作的选择：
-    //      这是唯一会丢东西的分支，一句 toast 既没说清丢了什么，
-    //      也没给"我要哪个版本"的入口。
-    void io.onFileChanged(async (e) => {
-      const current = doc.state()
-      if (e.path !== current.path || current.saving || e.mtime_ms <= current.mtimeMs) return
-      if (!current.dirty) {
-        await reloadFromDisk(t('externalReloaded'))
-        return
-      }
-      view.showExternalChangeBar(e.mtime_ms)
-    })
-  }
-
-  // 关闭脏文档前的确认。壳里必须走 Tauri 的 onCloseRequested（窗口 X / 自绘关闭键 /
-  // macOS 的 ⌘W 都经它）；beforeunload 在 WebView2 下拦不住，脏文档会被静默关掉。
-  // 浏览器预览没有壳，退回 beforeunload 的浏览器原生提示（仅预览用）。
-  function bindCloseGuard(): void {
-    if (io.detectEnv() === 'shell') {
-      void io.onCloseRequest(async () => {
-        if (binding || doc.state().saving) return 'stay'
-        if (!getSettings().closeAlwaysConfirmsChanges) return 'close'
-        if (!(await canLeave(t('closeUnsavedBody')))) return 'stay'
-        const { dirty, path: previous } = doc.state()
-        if (dirty && previous) recovery.discard(previous)
-        return 'close'
-      })
-    } else {
-      window.addEventListener('beforeunload', (e) => {
-        const { dirty, path } = doc.state()
-        if (getSettings().closeAlwaysConfirmsChanges && dirty && path) {
-          e.preventDefault()
-          e.returnValue = ''
-        }
-      })
-    }
-  }
-
   let recentFiles: string[] = []
 
   /**
@@ -395,23 +222,6 @@ export function createFileController({ doc, chrome, io = defaultFileIO }: FileCo
     showToast(t('recentCleared'))
   }
 
-  /**
-   * 从「最近打开」里开一个：路径已经知道，所以只差读取与绑定。
-   * 与 pickAndRead 之后那段走同一条路（读 → 绑定窗口 → 监听 → loadSession），
-   * 不另开一条平行的打开路径——两条路径早晚会在脏检查、监听、标题上走出差异。
-   */
-  async function openRecent(path: string): Promise<void> {
-    const ticket = ++readTicket
-    try {
-      await acceptOpen(ticket, await io.read(path))
-    } catch (err) {
-      // 文件被移动/删除是「最近打开」最常见的失败——必须说出来，不能静默什么都不发生
-      console.error('[lector] open recent', err)
-      const name = path.split(/[\\/]/).filter(Boolean).pop() ?? path
-      showToast(t('openRecentFailed', { name }))
-    }
-  }
-
   function renderEmptyState(): void {
     if (doc.state().path) return
     view.showEmpty(recentFiles)
@@ -425,43 +235,18 @@ export function createFileController({ doc, chrome, io = defaultFileIO }: FileCo
       view.showEmpty(recentFiles)
     })
   }
-  /** 冷启动的读盘也使用打开请求的序号，不能覆盖期间新建或打开的文件。 */
-  async function openPending(): Promise<void> {
-    if (doc.state().path) return
-    const ticket = ++readTicket
-    recentTicket++
-    view.showLoading()
-    let path: string | null = null
-    try {
-      path = await io.takePendingOpen()
-      if (path && ticket === readTicket) await acceptOpen(ticket, await io.read(path))
-    } catch (err) {
-      console.error('[lector] pending open', err)
-    }
-    if (path && !doc.state().path && !binding && io.detectEnv() === 'shell') {
-      // 冷启动读失败或被取消，取走的待打开路径仍占着壳侧登记。
-      await replaceSession(readTicket, null, () => {})
-    }
-    // 包括期间打开对话框又取消的情况，不能让窗口停在加载态。
-    if (!doc.state().path) renderEmptyState()
-  }
 
   return {
-    loadSession,
-    openFromShellOrDialog,
-    persistToDisk,
-    newDocument,
-    closeFile,
-    saveAsFlow,
-    currentDiskPath,
-    openDefaultApp,
-    openWithLabel,
-    revealCurrent,
-    reloadFromDisk,
-    renderEmptyState,
-    openPending,
-    bindShellEvents,
-    bindCloseGuard,
+    loadSession, renderEmptyState, persistToDisk, saveAsFlow,
+    currentDiskPath, openDefaultApp, openWithLabel, revealCurrent,
+    openFromShellOrDialog: opening.openFromShellOrDialog,
+    openPending: opening.openPending,
+    newDocument: opening.newDocument,
+    closeFile: opening.closeFile,
+    reloadFromDisk: reload.reloadFromDisk,
+    bindShellEvents: events.bindShellEvents,
+    bindCloseGuard: events.bindCloseGuard,
+    dispose,
   }
 }
 
