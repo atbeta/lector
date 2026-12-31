@@ -2,6 +2,7 @@ import type { BlockView } from '@lector/core'
 import { isImageMime, safeDropName } from './imageInsert.ts'
 import { detectEnv, listenShell } from '@lector/shell-web'
 import { t } from './i18n.ts'
+import { createInteractionLifetime } from './interactionLifecycle.ts'
 import type { ImageInsertRef, createImageWriteback } from './imageWriteback.ts'
 
 /** 拖放提示图标：落进托盘的箭头，通用「放到这里」隐喻。 */
@@ -14,7 +15,11 @@ export function bindImageTransfer({
 }: {
   getBlocks(): readonly BlockView[]
   insertFiles: ReturnType<typeof createImageWriteback>['insertFiles']
-}): void {
+}): () => void {
+  const lifetime = createInteractionLifetime()
+  const { signal } = lifetime
+  lifetime.own(hideDropOverlay)
+
   function imageFilesFromList(list: FileList | DataTransferItemList | undefined | null): File[] {
     if (!list) return []
     const out: File[] = []
@@ -39,7 +44,7 @@ export function bindImageTransfer({
       e.preventDefault()
       void insertFiles(files, { type: 'caret' }, true)
     },
-    true,
+    { capture: true, signal },
   )
 
   // 拖放反馈：没给一个「松手就落这」的提示，用户会以为没拖中。
@@ -85,18 +90,22 @@ export function bindImageTransfer({
     // 壳内走原生通道：文件拖放被 wry 的原生处理器接管，HTML5 drop 不会来。
     // 壳分发（lib.rs RunEvent::WindowEvent）：md/txt 由壳直接开窗（不经过这里），
     // 图片带逻辑坐标 emit 过来；悬停时按内容类型亮不同提示。
-    void (async () => {
-      await listenShell<'image' | 'doc' | 'other' | 'none'>('lector:drag-hover', (kind) => {
+    lifetime.subscribe<'image' | 'doc' | 'other' | 'none'>(
+      handle => listenShell('lector:drag-hover', handle),
+      kind => {
         if (kind === 'image' || kind === 'doc') showDropOverlay(dropOverlayText(kind))
         else hideDropOverlay()
-      })
-      await listenShell<{ paths: string[]; x: number; y: number }>('lector:drop-files', ({ paths, x, y }) => {
+      },
+    )
+    lifetime.subscribe<{ paths: string[]; x: number; y: number }>(
+      handle => listenShell('lector:drop-files', handle),
+      ({ paths, x, y }) => {
         hideDropOverlay()
         if (paths.length === 0) return
         void insertFiles(paths, dropTarget(x, y))
-      })
-    })()
-    return
+      },
+    )
+    return lifetime.dispose
   }
 
   // 浏览器 dev（无壳）：HTML5 通道。打包壳里不存在这条路径。
@@ -106,13 +115,13 @@ export function bindImageTransfer({
       e.preventDefault()
       showDropOverlay(dropOverlayText('image'))
     }
-  })
+  }, { signal })
 
   window.addEventListener('dragleave', (e) => {
     // 离开窗口 / 进入子元素才算结束；用 relatedTarget 判是否还在文档内
     const related = e.relatedTarget as Node | null
     if (!related || !document.body.contains(related)) hideDropOverlay()
-  })
+  }, { signal })
 
   window.addEventListener('drop', (e) => {
     hideDropOverlay()
@@ -120,5 +129,6 @@ export function bindImageTransfer({
     if (files.length === 0) return
     e.preventDefault()
     void insertFiles(files, dropTarget(e.clientX, e.clientY))
-  })
+  }, { signal })
+  return lifetime.dispose
 }

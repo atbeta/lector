@@ -2,7 +2,7 @@
 // 只是某个键没反应，或者两个动作同时发生（Windows 上 Ctrl+E 既加粗又切档）。
 // 所以逐条钉住。
 //
-// 不需要浏览器：这里测的是纯函数，事件/状态探测在 appBindings.ts 的薄适配层里。
+// 不需要浏览器：这里测的是纯函数，事件/状态探测在 appShortcuts.ts 的薄适配层里。
 import { describe, expect, test } from 'bun:test'
 import { resolveShortcut, type ShortcutHints } from '../src/shortcutDispatch.ts'
 
@@ -10,6 +10,7 @@ import { resolveShortcut, type ShortcutHints } from '../src/shortcutDispatch.ts'
 function hints(over: Partial<ShortcutHints> = {}): ShortcutHints {
   return {
     mod: false,
+    composing: false,
     shift: false,
     key: 'x',
     defaultPrevented: false,
@@ -159,5 +160,28 @@ describe('快捷键分派', () => {
     expect(kind({ key: 'Escape', focusedBlock: true, defaultPrevented: true })).toBe('leave-edit')
     expect(kind({ mod: true, key: 's', defaultPrevented: true })).toBe('save')
     expect(kind({ mod: true, key: 'z', defaultPrevented: true })).toBe('undo-block')
+  })
+})
+
+describe('输入中的快捷键让位', () => {
+  test('整篇编辑器与普通表单都能输入问号，已经消费的问号也不再打开帮助', () => {
+    for (const focus of [{ editorMounted: true }, { focusInTextField: true }, { defaultPrevented: true }]) {
+      expect(kind({ key: '?', shift: true, ...focus })).toBeNull()
+    }
+  })
+
+  test('输入法组合期间不退出编辑、不插段、不触发撤销或切档', () => {
+    for (const key of ['Escape', 'Enter', 'z', 'e', '1']) {
+      expect(kind({ key, focusedBlock: true, composing: true, mod: key !== 'Escape', shift: key === 'Enter' })).toBeNull()
+    }
+    expect(kind({ key: '?', composing: true })).toBeNull()
+    expect(kind({ key: 's', composing: true, mod: true })).toBe('save')
+  })
+
+  test('普通输入框获得焦点后，保留的聚焦块不能响应退出和插段', () => {
+    const focus = { focusedBlock: true, focusInTextField: true }
+    expect(kind({ ...focus, key: 'Escape' })).toBeNull()
+    expect(kind({ ...focus, key: 'Enter', mod: true, shift: true })).toBeNull()
+    expect(kind({ ...focus, key: 's', mod: true })).toBe('save')
   })
 })

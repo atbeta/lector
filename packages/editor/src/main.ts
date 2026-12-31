@@ -12,11 +12,11 @@ import { createImageController } from './imageController.ts'
 import { createDocumentMenus } from './documentMenus.ts'
 import { bindImageTransfer } from './imageTransfer.ts'
 import { bindAppEvents, bindReadingEvents } from './appBindings.ts'
+import { createInteractionLifetime } from './interactionLifecycle.ts'
 import { openStartupDocument } from './startupDocument.ts'
 import { mountSelectionBubble } from './selectionBubble.ts'
 import { mountLightbox } from './lightbox.ts'
 import { mountTip } from './tip.ts'
-import { hideContextMenu } from './contextMenu.ts'
 import { appInfoFor } from './appInfo.ts'
 import { installGlobalErrorReporting } from './errorReporting.ts'
 import { mountWindowControls, mountHeaderScrollState } from './chrome.ts'
@@ -36,6 +36,7 @@ void notifyWebviewReady()
 installGlobalErrorReporting()
 
 // 编辑器先独立创建。顶栏、大纲和阅读位置在构造期间就可以读取它。
+const lifetime = createInteractionLifetime()
 const contentEl = document.getElementById('content')!
 const editor = createDocumentEditor({ contentEl })
 const chrome = createEditorChrome({
@@ -71,9 +72,10 @@ const positions = createReadingPositionController({
   getScroller: editor.activeScroller,
   onRestore: outline.updateActiveHeading,
 })
+lifetime.own(positions.dispose)
 
 // 视图全部就绪后接收更新，首次打开文档前完成订阅。
-editor.subscribeView({
+lifetime.own(editor.subscribeView({
   onModeChange: chrome.applyModeUI,
   refreshOutline: outline.refresh,
   onDirty: () => {
@@ -90,7 +92,7 @@ editor.subscribeView({
   restoreReadingPosition: positions.restoreReadingPosition,
   scheduleRecordPosition: positions.scheduleRecordPosition,
   onStatus: chrome.renderStatus,
-})
+}))
 
 const files: FileController = createFileController({ doc: editor.file, chrome })
 const images = createImageController({ editor })
@@ -104,10 +106,6 @@ const menus = createDocumentMenus({
   // 导出 PDF 实现在 editorChrome，菜单只负责把它挂进「更多文件操作」
   exportPdf: () => chrome.runExportPdf(),
 })
-// 文件名旁的 ⋯：低频文件动作的唯一可见入口（右键文件名是加速器，同一份菜单）
-chrome.elements.fileMoreBtn.addEventListener('click', () =>
-  menus.openFileMenu(chrome.elements.fileMoreBtn),
-)
 
 // ── 运行中切换界面语言 ──
 // 设置面板改「语言」后即时生效：重标所有把文案烘进 DOM 的地方。
@@ -139,35 +137,41 @@ function applyLocaleToUi(): void {
 
 // 初始化：壳环境注入资源解析器 + 绑定事件
 chrome.init()
-bindImageTransfer({
+lifetime.own(bindImageTransfer({
   getBlocks: () => editor.getSession().blocks,
   insertFiles: images.insertFiles,
-})
-bindAppEvents({
+}))
+lifetime.own(bindAppEvents({
   editor,
   files,
   chrome,
   outline,
   menus,
-  insertImageAtCaret: () => void images.pickAndInsert({ type: 'caret' }),
-})
+  insertImageAtCaret: current => void images.pickAndInsert({ type: 'caret' }, current),
+}))
 if (detectEnv() === 'shell') {
   setAssetResolver(shellAssetResolver)
 }
 files.bindShellEvents()
 files.bindCloseGuard()
-window.addEventListener('pagehide', event => {
-  if (!event.persisted) files.dispose()
+lifetime.own(files.dispose)
+lifetime.own(() => {
+  disposeWindowControls?.()
+  disposeLightbox?.()
 })
+window.addEventListener('pagehide', event => {
+  // 进入往返缓存的页面会原样恢复，不会重新执行入口。
+  if (!event.persisted) lifetime.dispose()
+}, { signal: lifetime.signal })
 
-bindPreviewSettings(editor.updatePreviewSettings)
+lifetime.own(bindPreviewSettings(editor.updatePreviewSettings))
 
 // 外部应用的真名（exe 产品名）：文件菜单标签是同步渲染的，等不到异步结果，
 // 所以设置一落地/一变就先把当前应用查好（带缓存，重复调用只是一次查表）。
 // 查到的真名与设置页共用同一份缓存，两处显示因此一致（NoteFast 而非 notefast）。
-notifySettings((s) => {
+lifetime.own(notifySettings((s) => {
   void appInfoFor(s.externalApp)
-})
+}))
 
 void (async () => {
   // 窗口外框（无标题栏）：平台判定 + Windows 自绘控件 + 顶栏滚动分隔。
@@ -175,34 +179,31 @@ void (async () => {
   // 排在 await initSettings()（一次 IPC）之后，一旦那次 IPC 不落地，控件就永远挂不上。
   // 浏览器预览也会走这里，按 UA 预演对应平台的版式。
   disposeWindowControls = mountWindowControls()
-  mountHeaderScrollState()
+  lifetime.own(mountHeaderScrollState())
   await initSettings()
+  if (lifetime.signal.aborted) return
   // 语言切换即时生效：基线是启动语言（壳注入/系统探测已在 i18n 模块顶定好），
   // 只在设置值变化时重标，避免 initSettings 的首次通知白跑一次。
   let appliedLanguage = getSettings().language
-  notifySettings((s) => {
+  lifetime.own(notifySettings((s) => {
     if (s.language === appliedLanguage) return
     appliedLanguage = s.language
     applyLocaleToUi()
-  })
+  }))
   // 大纲的折叠偏好（localStorage）要在第一次 renderOutline 之前读进来
   outline.readCollapsedPref()
-  mountSelectionBubble()
+  lifetime.own(mountSelectionBubble())
   disposeLightbox = mountLightbox()
   // 正文图片：点击弹动作菜单（查看原图 / 编辑源码 / 复制路径 / 图床…）
-  images.mountImageActions()
-  mountTip()
-  // 右键菜单：capture 阶段接管，避免被块自身的点击处理先吃掉
-  document.addEventListener('contextmenu', menus.onContextMenu)
-  // 视图切换（换文档、点空白）时收起菜单
-  window.addEventListener('lector:doc-changed', hideContextMenu)
-  bindReadingEvents({
+  images.mountImageActions(lifetime.signal)
+  lifetime.own(mountTip())
+  lifetime.own(bindReadingEvents({
     contentEl,
     sidebar,
     outline,
     positions,
     renderStatus: chrome.renderStatus,
     getScroller: editor.activeScroller,
-  })
+  }))
   await openStartupDocument(files)
 })()

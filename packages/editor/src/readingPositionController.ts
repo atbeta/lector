@@ -36,14 +36,20 @@ export function createReadingPositionController({ getPath, getScroller, onRestor
 
   let positions: PositionMap = loadPositions()
   let recordTimer: number | null = null
-  let generation = 0
+  let cancelRestore: (() => void) | undefined
+  let disposed = false
+
+  function cancelPending() {
+    cancelRestore?.()
+    if (recordTimer !== null) window.clearTimeout(recordTimer)
+    recordTimer = null
+  }
 
   /** 取回并应用上次的阅读位置。只在有记录且位置仍合理时滚动。 */
   function restoreReadingPosition(): void {
     // 同路径重开可以复用块滚动容器。每次加载都使上轮的恢复和防抖写入失效。
-    const ticket = ++generation
-    if (recordTimer !== null) window.clearTimeout(recordTimer)
-    recordTimer = null
+    if (disposed) return
+    cancelPending()
     const path = getPath()
     if (!path) return
     const scroller = getScroller()
@@ -54,9 +60,14 @@ export function createReadingPositionController({ getPath, getScroller, onRestor
     // 等内容高度够了再跳，期间用户滚动或点击过就不再打扰。
     // 3MB 的补齐大约数秒，给 12 秒；超时按当时高度跳。
     const startedAt = performance.now()
-    let scrolled = false
-    const onUserScroll = () => {
-      scrolled = true
+    let retry: number | undefined
+    const stop = () => {
+      cancelAnimationFrame(frame)
+      window.clearTimeout(retry)
+      scroller.removeEventListener('wheel', stop)
+      scroller.removeEventListener('pointerdown', stop)
+      document.removeEventListener('keydown', onKey)
+      cancelRestore = undefined
     }
     // 键盘翻页不发生在滚动容器上（焦点常在 document 上），只听 wheel / pointerdown 会和恢复逻辑抢滚动条。
     const onKey = (event: KeyboardEvent) => {
@@ -72,33 +83,25 @@ export function createReadingPositionController({ getPath, getScroller, onRestor
         event.key === 'End' ||
         event.key === ' '
       ) {
-        scrolled = true
+        stop()
       }
     }
-    const listen = () => {
-      scroller.addEventListener('wheel', onUserScroll, { passive: true })
-      scroller.addEventListener('pointerdown', onUserScroll, { passive: true })
-      document.addEventListener('keydown', onKey)
-    }
-    const unlisten = () => {
-      scroller.removeEventListener('wheel', onUserScroll)
-      scroller.removeEventListener('pointerdown', onUserScroll)
-      document.removeEventListener('keydown', onKey)
-    }
-    listen()
     const tryRestore = () => {
-      unlisten()
-      if (scrolled || ticket !== generation || getPath() !== path || getScroller() !== scroller) return
+      if (getPath() !== path || getScroller() !== scroller) return stop()
       if (scroller.scrollHeight < top + scroller.clientHeight && performance.now() - startedAt < 12000) {
-        listen()
-        window.setTimeout(tryRestore, 50)
+        retry = window.setTimeout(tryRestore, 50)
         return
       }
+      stop()
       scroller.scrollTop = top
       onRestore()
     }
     // 等一帧：render() 刚改完 DOM，同一帧里设 scrollTop 会被随后的布局吃掉
-    requestAnimationFrame(tryRestore)
+    const frame = requestAnimationFrame(tryRestore)
+    cancelRestore = stop
+    scroller.addEventListener('wheel', stop, { passive: true })
+    scroller.addEventListener('pointerdown', stop, { passive: true })
+    document.addEventListener('keydown', onKey)
   }
 
   /**
@@ -110,6 +113,7 @@ export function createReadingPositionController({ getPath, getScroller, onRestor
    * 所以这里不按比例换算（换算反而会把位置算丢）。
    */
   function scheduleRecordPosition(): void {
+    if (disposed) return
     if (recordTimer !== null) window.clearTimeout(recordTimer)
     const path = getPath()
     const scroller = getScroller()
@@ -122,5 +126,10 @@ export function createReadingPositionController({ getPath, getScroller, onRestor
     }, 400)
   }
 
-  return { restoreReadingPosition, scheduleRecordPosition }
+  function dispose() {
+    disposed = true
+    cancelPending()
+  }
+
+  return { restoreReadingPosition, scheduleRecordPosition, dispose }
 }

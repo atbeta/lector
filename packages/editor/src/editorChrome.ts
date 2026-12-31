@@ -188,9 +188,14 @@ export function createEditorChrome({
     onZoomReset?: () => void
   } | null = null
 
-  function setStatusActions(next: NonNullable<typeof statusActions>): void {
+  function setStatusActions(next: NonNullable<typeof statusActions>): () => void {
     statusActions = next
     renderStatus()
+    return () => {
+      if (statusActions !== next) return
+      statusActions = null
+      renderStatus()
+    }
   }
 
   function renderStatus() {

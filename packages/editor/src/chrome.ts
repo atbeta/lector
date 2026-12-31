@@ -224,7 +224,14 @@ export function mountTitlebarInset(): () => void {
   const content = document.getElementById('content')
   if (!bar || !content) return () => {}
   const sync = syncTitlebarInset
-  const schedule = () => requestAnimationFrame(sync)
+  let frame: number | undefined
+  const schedule = () => {
+    if (frame !== undefined) return
+    frame = requestAnimationFrame(() => {
+      frame = undefined
+      sync()
+    })
+  }
 
   // 自己校正，而不是在每个可能改变布局的地方补一次调用。
   //
@@ -257,6 +264,7 @@ export function mountTitlebarInset(): () => void {
   return () => {
     ro.disconnect()
     mo.disconnect()
+    if (frame !== undefined) cancelAnimationFrame(frame)
     window.clearTimeout(settle)
     window.removeEventListener('lector:doc-changed', schedule as EventListener)
   }
@@ -274,21 +282,23 @@ export function mountHeaderScrollState(): () => void {
   if (!bar) return () => {}
   const scroller = document.getElementById('content')
   if (!scroller) return () => {}
-  let ticking = false
+  let frame: number | undefined
   const update = () => {
-    ticking = false
     bar.classList.toggle('scrolled', scroller.scrollTop > 4)
   }
   const onScroll = () => {
-    if (ticking) return
-    ticking = true
-    requestAnimationFrame(update)
+    if (frame !== undefined) return
+    frame = requestAnimationFrame(() => {
+      frame = undefined
+      update()
+    })
   }
   scroller.addEventListener('scroll', onScroll, { passive: true })
   // 换文档后滚动位置归零，状态要跟着复位
   window.addEventListener('lector:doc-changed', update as EventListener)
   update()
   return () => {
+    if (frame !== undefined) cancelAnimationFrame(frame)
     scroller.removeEventListener('scroll', onScroll)
     window.removeEventListener('lector:doc-changed', update as EventListener)
   }

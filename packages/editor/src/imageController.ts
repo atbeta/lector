@@ -170,7 +170,7 @@ export function createImageController({ editor, io = defaultImageIO }: {
    * 只给 img 加态 + 用 data-tip 悬浮给出原始地址。不弹 toast——破图在阅读时是常态
    * （相对路径随文档移动失效），不该打断。
    */
-  function mountImageErrorState(): void {
+  function mountImageErrorState(signal: AbortSignal): void {
     document.addEventListener(
       'error',
       (e) => {
@@ -180,7 +180,7 @@ export function createImageController({ editor, io = defaultImageIO }: {
         el.classList.add('img-broken')
         el.dataset.tip = `${t('imageLoadFailed')}：${el.getAttribute('src') ?? ''}`
       },
-      true, // error 事件不冒泡，委托必须挂在 capture 阶段
+      { capture: true, signal }, // error 事件不冒泡
     )
   }
 
@@ -190,8 +190,8 @@ export function createImageController({ editor, io = defaultImageIO }: {
    * 用左键不是因为惯常，而是这里没有「选中图片」这个态：点图片最想要的是
    * 拿到针对它的几个动作。查看原图降为菜单第一项。
    */
-  function mountImageActions(): void {
-    mountImageErrorState()
+  function mountImageActions(signal: AbortSignal): void {
+    mountImageErrorState(signal)
     document.addEventListener(
       'click',
       (e) => {
@@ -212,7 +212,7 @@ export function createImageController({ editor, io = defaultImageIO }: {
         const r = (target as HTMLImageElement).getBoundingClientRect()
         showContextMenu(imageMenuItems(target as HTMLImageElement), r.left, r.bottom + 4)
       },
-      true,
+      { capture: true, signal },
     )
   }
 

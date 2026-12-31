@@ -13,10 +13,11 @@
 //      自己认识的键并 preventDefault——Ctrl+E 行内代码、Ctrl+B 粗体…——
 //      本表挂在 window 冒泡阶段，不守卫就会和 CM 抢同一次按键）
 //
-// 调用方（appBindings.ts）只负责把事件与编辑器状态翻译成字段，并执行返回的动作。
+// 调用方（appShortcuts.ts）只负责把事件与编辑器状态翻译成字段，并执行返回的动作。
 export interface ShortcutHints {
   /** 主修饰键：mac 的 ⌘ 或 Windows / Linux 的 Ctrl */
   mod: boolean
+  composing: boolean
   shift: boolean
   /** 事件的 `KeyboardEvent.key`（Shift 下字母是大写） */
   key: string
@@ -24,7 +25,7 @@ export interface ShortcutHints {
   defaultPrevented: boolean
   /** 有聚焦块（裸 CM 已挂） */
   focusedBlock: boolean
-  /** 编辑器实例存在（可能存在但尚未聚焦） */
+  /** 焦点在块编辑器或整篇编辑器内 */
   editorMounted: boolean
   /**
    * 焦点在普通文本控件（查找框、设置输入框、contenteditable）。
@@ -59,6 +60,9 @@ export type ShortcutAction =
 export function resolveShortcut(h: ShortcutHints): ShortcutAction | null {
   const key = h.key
   const lower = key.toLowerCase()
+  // 保存可以保留候选和编辑器。其余按键交给输入法，尤其不能用 Esc 销毁当前编辑器。
+  if (h.mod && !h.shift && lower === 's') return { kind: 'save' }
+  if (h.composing) return null
 
   // 1) 撤销：焦点不在编辑面、也不落在文本框里时才接管 ⌘Z
   //    （编辑面里那是 CM 的文字撤销；文本框里是框内内容的原生撤销）
@@ -82,13 +86,14 @@ export function resolveShortcut(h: ShortcutHints): ShortcutAction | null {
   }
 
   // 2) 不检查 defaultPrevented 的一组（见文件头第 2 条）
-  if (key === 'Escape' && h.focusedBlock) return { kind: 'leave-edit' }
+  if (key === 'Escape' && h.focusedBlock && !h.focusInTextField) return { kind: 'leave-edit' }
   if (h.mod && h.shift && lower === 's') return { kind: 'save-as' }
-  if (h.mod && lower === 's') return { kind: 'save' }
   // 键位表：⌘/ 是通用写法（Slack / Linear），? 是 GitHub / Gmail 那一派，F1 照顾 Windows。
-  // ? 只在**没聚焦编辑块**时才接管——否则用户在块里打不出问号（同块级撤销的守卫）。
+  // 问号是可输入字符。整篇编辑器没有聚焦块，必须单独检查编辑面。
   if (h.mod && !h.shift && key === '/') return { kind: 'shortcuts' }
-  if (!h.mod && key === '?' && !h.focusedBlock) return { kind: 'shortcuts' }
+  if (!h.mod && key === '?' && !h.focusedBlock && !h.editorMounted && !h.focusInTextField && !h.defaultPrevented) {
+    return { kind: 'shortcuts' }
+  }
   if (key === 'F1') return { kind: 'shortcuts' }
 
   // 3) 文档与视图快捷键
@@ -132,7 +137,7 @@ export function resolveShortcut(h: ShortcutHints): ShortcutAction | null {
   //
   // 锚点是**当前聚焦的块**，不是鼠标位置——插入点跟文档结构走。
   // 没有聚焦块时不做：用户没说要在哪儿插，猜一个位置会插错地方。
-  if (h.shift && h.focusedBlock && key === 'Enter') return { kind: 'insert-paragraph-after' }
+  if (h.shift && h.focusedBlock && !h.focusInTextField && key === 'Enter') return { kind: 'insert-paragraph-after' }
   // ⌘E 循环 read → edit → source → read
   if (!h.shift && key === 'e') return { kind: 'cycle-mode' }
   // ⌘1/2/3 直选档位——循环要按很多次才能到位，直选不用

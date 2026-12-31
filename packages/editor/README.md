@@ -38,6 +38,14 @@ IR 视图：未聚焦块自绘预览 DOM，聚焦块挂裸 CodeMirror 6 编该�
 
 执行 `bun test packages/editor/test/blockSurface.test.ts packages/editor/test/mdastSync.test.ts` 验证替换、保存回执和预览树更新。
 
+## 窗口事件与交互生命周期
+
+- `appBindings.ts` 绑定顶栏、状态行、快捷键、右键和原生菜单。`documentClick.ts` 处理正文点击，链接先拦截默认导航，普通拖选保留选区，任务勾选与右键共用目标定位。
+- `appShortcuts.ts` 读取焦点和输入法状态，`shortcutDispatch.ts` 判定按键归属。`appCommands.ts` 把原生菜单和快捷键映射到同一组命令。保存直接调用文件接口，延迟插段前核对会话、块和编辑器实例。
+- `readingEvents.ts` 跟随当前正文滚动层，按帧更新大纲与侧栏。`interactionLifecycle.ts` 管理绑定的释放和迟到的壳订阅。重新绑定同一正文容器时先释放同组旧监听。页面进入往返缓存时保留交互，真正离开时由 `main.ts` 统一释放。
+
+执行 `bun test shortcutDispatch appCommands interactionLifecycle` 验证快捷键和命令分派。执行 `bun run verify:ui -- --strict --ci` 验证浏览器交互、会话和预览。
+
 ## 文档菜单
 
 - `documentMenus.ts` 连接正文右键、块把手和文件按钮。`documentMenuTarget.ts` 从当前编辑器容器提取块、任务、链接、选区和表单控件，交给 `menuTarget.ts` 判定优先级。任务的点击与右键使用同一份块内索引和原始勾选态。

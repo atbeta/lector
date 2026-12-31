@@ -955,8 +955,9 @@ await verify('延迟插段快捷键不能落到复用同一块 id 的新文档',
     const { bindAppEvents } = await import('/src/appBindings.ts')
     const button = () => document.createElement('button')
     const elements = { contentEl, openBtn: button(), saveBtn: button(),
-      settingsBtn: button(), appearanceBtn: button(), outlineBtn: button() }
-    bindAppEvents({ editor, files, chrome: { elements, setStatusActions() {} } })
+      settingsBtn: button(), appearanceBtn: button(), outlineBtn: button(), fileMoreBtn: button() }
+    const stop = bindAppEvents({ editor, files, menus: { onContextMenu() {} },
+      chrome: { elements, renderStatus() {}, setStatusActions() { return () => {} } } })
     await setMode('edit')
     const open = async raw => {
       files.loadSession('/review/same.md', raw)
@@ -975,6 +976,7 @@ await verify('延迟插段快捷键不能落到复用同一块 id 的新文档',
     const before = editor.allRawText()
     const second = insert()
     await new Promise(resolve => setTimeout(resolve, 0))
+    stop()
     return [first, before, second, editor.allRawText(), editor.file.state().revision]
   })
   assert.deepEqual(result, [true, 'two', true, 'two\n\n', 1])

@@ -147,8 +147,9 @@ export function stepUiZoom(delta: number) {
  *  设置里的滑块都最终走到它——挂在任一入口上都会漏掉别的入口。 */
 const zoomListeners = new Set<() => void>()
 
-export function onUiZoomApplied(fn: () => void): void {
+export function onUiZoomApplied(fn: () => void): () => void {
   zoomListeners.add(fn)
+  return () => zoomListeners.delete(fn)
 }
 
 /** 界面缩放回到 100%。 */
