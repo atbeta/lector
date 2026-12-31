@@ -1,5 +1,7 @@
 // 用户文案：zh-CN + en。按浏览器语言选一套，缺键回退中文。
 
+import type { ViewMode } from './viewMode.ts'
+
 export type Locale = 'zh-CN' | 'en'
 
 export const zh = {
@@ -773,11 +775,15 @@ export function getLocale(): Locale {
 
 /**
  * 应用语言设置：'system' 解析成系统语言，其余直接用。
- * 只换文案表与 html lang——已经渲染出来的界面文本由调用方负责重画（main.ts）。
+ * 只换文案表与 html lang——常驻控件由 editorLocale.ts 负责刷新。
  */
 export function applyLanguage(mode: 'system' | 'zh-CN' | 'en'): void {
   locale = mode === 'system' ? systemLocale() : mode
   writeDocumentLang()
+}
+
+export function viewLabel(mode: ViewMode): string {
+  return mode === 'read' ? t('modeLabelRead') : mode === 'edit' ? t('modeLabelEdit') : t('modeLabelSource')
 }
 
 export function t(key: MessageKey, vars?: Record<string, string | number>): string {

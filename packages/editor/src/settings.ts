@@ -12,11 +12,29 @@ import { applyUiZoom, loadSettings, saveSettings } from '@lector/shell-web'
 let current: EditorSettings = DEFAULT_SETTINGS
 const listeners = new Set<(s: EditorSettings) => void>()
 const mq = typeof window !== 'undefined' ? window.matchMedia('(prefers-color-scheme: dark)') : null
+let printingLight = false
 
 function applyTheme(theme: ThemeMode) {
-  const resolved = theme === 'system' ? (mq?.matches ? 'dark' : 'light') : theme
+  const resolved = printingLight ? 'light' : theme === 'system' ? (mq?.matches ? 'dark' : 'light') : theme
   document.documentElement.setAttribute('data-theme', resolved)
   document.documentElement.setAttribute('data-theme-mode', theme)
+}
+
+/** 只改变打印纸面，让图表订阅收到实际颜色变化。用户偏好和持久化数据不参与临时切换。 */
+export function beginPrintTheme(): (() => void) | undefined {
+  if (document.documentElement.dataset.theme !== 'dark') return
+  function update(light: boolean) {
+    printingLight = light
+    applyTheme(current.theme)
+    listeners.forEach(fn => fn(current))
+  }
+  try {
+    update(true)
+  } catch (error) {
+    update(false)
+    throw error
+  }
+  return () => update(false)
 }
 
 /**

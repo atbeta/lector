@@ -128,16 +128,17 @@ export async function syncNativeWindowState(title: string, dirty: boolean): Prom
  * 双击缩放不在这里做——窗口控件的接管方（editor/chrome.ts）统一处理，
  * 两处都监听会让一次双击触发两次 toggle，窗口原地闪一下。
  */
-export function bindTitlebar(dragEl: HTMLElement): void {
+export function bindTitlebar(dragEl: HTMLElement, signal?: AbortSignal): void {
   if (detectEnv() !== 'shell') return
   void import('@tauri-apps/api/window').then(({ getCurrentWindow }) => {
+    if (signal?.aborted) return
     const win = getCurrentWindow()
     dragEl.addEventListener('mousedown', (e) => {
       if (e.button !== 0) return
       if ((e.target as HTMLElement).closest('button, a, input, [role="button"]')) return
       void win.startDragging().catch((err) => console.error('[lector] titlebar drag', err))
-    })
-  })
+    }, signal ? { signal } : {})
+  }).catch(err => console.error('[lector] titlebar', err))
 }
 
 

@@ -82,6 +82,7 @@ export interface ZoomViewOptions {
 
 export interface ZoomView {
   readonly root: HTMLElement
+  relabel(labels: ZoomViewOptions['labels']): void
   /** 位图：按 src 显示（含 data URL） */
   show(src: string, alt: string): void
   /**
@@ -123,24 +124,32 @@ export function createZoomView(opts: ZoomViewOptions): ZoomView {
   readout.className = 'lb-zoom-readout'
   const hint = document.createElement('span')
   hint.className = 'lb-zoom-hint'
-  hint.textContent = opts.labels.hint
   hud.append(readout, hint)
 
   const tools = document.createElement('div')
   tools.className = 'lb-tools'
-  const mkBtn = (label: string, text: string, cls: string) => {
+  const mkBtn = (text: string, cls: string) => {
     const b = document.createElement('button')
     b.type = 'button'
     b.className = `lb-tool ${cls}`
-    b.setAttribute('aria-label', label)
-    b.dataset.tip = label
     b.innerHTML = text
     return b
   }
-  const btnOut = mkBtn(opts.labels.zoomOut, '&minus;', 'lb-tool--icon')
-  const btnFit = mkBtn(opts.labels.fit, '', 'lb-tool--fit')
-  const btnIn = mkBtn(opts.labels.zoomIn, '+', 'lb-tool--icon')
-  btnFit.innerHTML = `<span class="lb-tool-label">${opts.labels.fit}</span>`
+  const btnOut = mkBtn('&minus;', 'lb-tool--icon')
+  const btnFit = mkBtn('', 'lb-tool--fit')
+  const btnIn = mkBtn('+', 'lb-tool--icon')
+  const fitLabel = document.createElement('span')
+  fitLabel.className = 'lb-tool-label'
+  btnFit.append(fitLabel)
+  function relabel(labels: ZoomViewOptions['labels']) {
+    hint.textContent = labels.hint
+    fitLabel.textContent = labels.fit
+    for (const [button, label] of [[btnOut, labels.zoomOut], [btnFit, labels.fit], [btnIn, labels.zoomIn]] as const) {
+      button.setAttribute('aria-label', label)
+      button.dataset.tip = label
+    }
+  }
+  relabel(opts.labels)
   tools.append(btnOut, btnFit, btnIn)
 
   root.append(hud, tools)
@@ -328,6 +337,7 @@ export function createZoomView(opts: ZoomViewOptions): ZoomView {
 
   return {
     root,
+    relabel,
     show(src, alt) {
       zoom = 1
       natural = null

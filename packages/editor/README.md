@@ -38,6 +38,15 @@ IR 视图：未聚焦块自绘预览 DOM，聚焦块挂裸 CodeMirror 6 编该�
 
 执行 `bun test packages/editor/test/blockSurface.test.ts packages/editor/test/mdastSync.test.ts` 验证替换、保存回执和预览树更新。
 
+## 编辑器外框
+
+- `editorChrome.ts` 装配顶栏、状态栏和当前窗口的 PDF 导出命令。`editorTitlebar.ts` 只创建一次档位按钮。切语言时原地更新文案，保留焦点和选择。保存按钮根据脏状态立即刷新。
+- `editorStatus.ts` 管理状态栏 DOM、动作订阅和输入时的延迟刷新。`statusSummary.ts` 对块表进行增量统计，从源码档读取实时文本。大文件和分片解析期间只使用后台读数。
+- `editorLocale.ts` 同步语言、设置面板、侧栏、空态、加载提示和灯箱。加载时只更新提示，不触发最近文件查询。
+- `pdfExport.ts` 在选路径、准备图表和实际打印前复核文档。Windows 静默导出只在遮罩内临时改为浅色，不持久化临时主题。系统打印和静默导出共用 `shell-web` 的布局与缩放清理逻辑。
+
+执行 `bun test statusSummary pdfExport` 验证统计和导出时序。浏览器回归 `editor-chrome-verify` 通过模拟 IPC 验证 Windows 打印失败后的界面恢复。
+
 ## 窗口事件与交互生命周期
 
 - `appBindings.ts` 绑定顶栏、状态行、快捷键、右键和原生菜单。`documentClick.ts` 处理正文点击，链接先拦截默认导航，普通拖选保留选区，任务勾选与右键共用目标定位。

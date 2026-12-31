@@ -52,40 +52,50 @@ function makeWinButton(label: string, glyph: string, onClick: () => void): WinBu
  * 挂载窗口外框：设 html[data-shell]，Windows 下画出三个窗口控件。
  * 浏览器预览时按 UA 决定版式，所以「Windows 长什么样」在没有壳的机器上也能看。
  */
-export function mountWindowControls(): () => void {
+export function mountWindowControls() {
   const platform = detectShellPlatform()
   document.documentElement.setAttribute('data-shell', platform)
-  if (platform !== 'windows' && platform !== 'web') return () => {}
-
   const host = document.querySelector<HTMLElement>('.window-controls')
-  if (!host) return () => {}
+  if (!host || platform === 'macos') return { dispose() {}, relabel() {} }
 
   // 这些字段会被 bindWindowControls 就地替换成真实的壳调用，
   // 所以按钮必须读同一个对象（不能把 actions 拷一份出去）。
+  let isMaximized = false
   const handlers = {
     onMinimize: () => {},
     onToggleMaximize: () => {},
     onClose: () => {},
-    onMaximizedChange: (maximized: boolean) =>
-      maxBtn.setGlyph(maximized ? 'restore' : 'maximize', maximized ? t('winRestore') : t('winMaximize')),
+    onMaximizedChange(maximized: boolean) {
+      isMaximized = maximized
+      maxBtn.setGlyph(maximized ? 'restore' : 'maximize', maximized ? t('winRestore') : t('winMaximize'))
+    },
   }
 
   const minBtn = makeWinButton(t('winMinimize'), 'minimize', () => handlers.onMinimize())
   const maxBtn = makeWinButton(t('winMaximize'), 'maximize', () => handlers.onToggleMaximize())
   const closeBtn = makeWinButton(t('winClose'), 'close', () => handlers.onClose())
   host.replaceChildren(minBtn.el, maxBtn.el, closeBtn.el)
+  const preview = detectEnv() !== 'shell'
+  const relabel = () => {
+    minBtn.setGlyph('minimize', t('winMinimize'))
+    handlers.onMaximizedChange(isMaximized)
+    closeBtn.setGlyph('close', t('winClose'))
+    if (preview) {
+      for (const b of [minBtn.el, maxBtn.el, closeBtn.el]) b.title = t('winPreviewUnavailable', { label: b.title })
+    }
+  }
 
   // 浏览器预览：按钮在位但不可用，只用于看版式
-  if (detectEnv() !== 'shell') {
+  if (preview) {
     for (const b of [minBtn.el, maxBtn.el, closeBtn.el]) {
       b.disabled = true
       b.tabIndex = -1
       b.title = t('winPreviewUnavailable', { label: b.title })
     }
-    return () => host.replaceChildren()
+    return { dispose: () => host.replaceChildren(), relabel }
   }
 
-  const dispose = bindWindowControls(handlers)
+  const unbind = bindWindowControls(handlers)
 
   // Snap 覆盖层（Win11）接管了最大化按钮的鼠标，原生侧把悬停进出转成事件回来，
   // 这里补上 :hover 样式——否则最大化键悬停时没有任何反馈。
@@ -108,13 +118,14 @@ export function mountWindowControls(): () => void {
   }
   bar?.addEventListener('dblclick', onDblClick)
 
-  return () => {
+  const dispose = () => {
     disposed = true
-    dispose()
+    unbind()
     offMaxHover?.()
     bar?.removeEventListener('dblclick', onDblClick)
     host.replaceChildren()
   }
+  return { dispose, relabel }
 }
 
 /**

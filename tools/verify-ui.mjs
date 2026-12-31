@@ -33,6 +33,7 @@ const SCRIPTS = [
   ['refactor-verify', 'tools/refactor-verify.mjs'],
   ['session-verify', 'tools/session-verify.mjs'],
   ['bindings-verify', 'tools/bindings-verify.mjs'],
+  ['editor-chrome-verify', 'tools/editor-chrome-verify.mjs'],
   ['preview-verify', 'tools/preview-verify.mjs'],
   ['block-indicator-verify', 'tools/block-indicator-verify.mjs'],
   ['source-dirty-verify', 'tools/source-dirty-verify.mjs'],
@@ -157,7 +158,7 @@ try {
   console.log(`[verify-ui] 浏览器：${exe}（${why}）`)
   for (const [name, file] of SCRIPTS) {
     if (args.includes('--session-only') && name !== 'session-verify') continue
-    if (args.includes('--ci') && !['session-verify', 'bindings-verify', 'preview-verify'].includes(name)) continue
+    if (args.includes('--ci') && !['session-verify', 'bindings-verify', 'editor-chrome-verify', 'preview-verify'].includes(name)) continue
     console.log(`\n──────── ${name} ────────`)
     results.push(await runScript(name, file))
   }

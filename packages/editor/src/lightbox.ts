@@ -26,6 +26,21 @@ let closeBtn: HTMLButtonElement | null = null
 let open = false
 let releaseFocus: () => void = () => {}
 
+function zoomLabels() {
+  return {
+    hint: t('lightboxZoomHint', { mod: isMacLike() ? '⌘' : 'Ctrl' }),
+    fit: t('zoomFit'), zoomIn: t('zoomIn'), zoomOut: t('zoomOut'),
+  }
+}
+
+export function relabelLightbox() {
+  overlay?.setAttribute('aria-label', t('lightboxViewer'))
+  if (!closeBtn) return
+  closeBtn.setAttribute('aria-label', t('lightboxClose'))
+  closeBtn.dataset.tip = t('lightboxClose')
+  zoom?.relabel(zoomLabels())
+}
+
 function build(): void {
   if (overlay) return
   overlay = document.createElement('div')
@@ -38,12 +53,7 @@ function build(): void {
   zoom = createZoomView({
     // 点空白（不是图本身、也没拖动过）关闭
     onBackgroundClick: () => hideLightbox(),
-    labels: {
-      hint: t('lightboxZoomHint', { mod: isMacLike() ? '⌘' : 'Ctrl' }),
-      fit: t('zoomFit'),
-      zoomIn: t('zoomIn'),
-      zoomOut: t('zoomOut'),
-    },
+    labels: zoomLabels(),
   })
 
   closeBtn = document.createElement('button')
@@ -113,7 +123,7 @@ export function mountLightbox(): () => void {
 
   return () => {
     document.removeEventListener('keydown', onKey, true)
-    releaseFocus()
+    hideLightbox()
     overlay?.remove()
     overlay = null
     zoom = null
