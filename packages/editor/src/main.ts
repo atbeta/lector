@@ -98,8 +98,8 @@ const menus = createDocumentMenus({
   editor,
   files,
   imageMenuItems: images.imageMenuItems,
-  insertImageAfter: (blockId) => void images.pickAndInsert({ type: 'afterBlock', blockId }),
-  insertImageAtCaret: () => void images.pickAndInsert({ type: 'caret' }),
+  insertImageAfter: (blockId, current) => void images.pickAndInsert({ type: 'afterBlock', blockId }, current),
+  insertImageAtCaret: current => void images.pickAndInsert({ type: 'caret' }, current),
   contentEl,
   // 导出 PDF 实现在 editorChrome，菜单只负责把它挂进「更多文件操作」
   exportPdf: () => chrome.runExportPdf(),

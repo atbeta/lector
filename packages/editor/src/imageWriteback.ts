@@ -81,10 +81,12 @@ export function createImageWriteback({ editor, io, getSettings, prompt, notify }
 
   /** 一个选择器、一次粘贴或一次原生拖放共享发起时的文档，不能逐张重新捕获。 */
   async function batch(
-    request: Request, inputs: readonly (File | string)[], ref?: ImageInsertRef | null, pasted = false,
+    request: Request, inputs: readonly (File | string)[], ref?: ImageInsertRef | null,
+    { pasted = false, canStart = () => true }: { pasted?: boolean; canStart?: () => boolean } = {},
   ) {
     for (const input of inputs) {
-      if (!request.current()) return
+      // 菜单失效时不再插入新占位。已插入的占位仍应随同一文档跨档完成。
+      if (!request.current() || !canStart()) return
       try {
         const file = typeof input === 'string' ? new File([await io.readBytes(input)], baseName(input)) : input
         const original = safeDropName(file.name)
@@ -98,20 +100,21 @@ export function createImageWriteback({ editor, io, getSettings, prompt, notify }
     }
   }
 
-  async function pickAndInsert(ref?: ImageInsertRef | null) {
+  async function pickAndInsert(ref?: ImageInsertRef | null, canStart: () => boolean = () => true) {
     const request = begin()
     try {
-      await batch(request, await io.pickImageFiles(true), ref)
+      const files = await io.pickImageFiles(true)
+      await batch(request, files, ref, { canStart })
     } catch (error) {
       if (request.current()) failed(error)
     }
   }
 
   /** 图片菜单打开时固定目标。弹窗和命令返回后仍由块操作校验原文并登记撤销。 */
-  function target(block: BlockView, index: number) {
+  function target(block: BlockView, index: number, canEdit: () => boolean = () => true) {
     const before = block.raw
     const doc = binding()
-    const current = () => doc.current() && block.raw === before
+    const current = () => canEdit() && doc.current() && block.raw === before
     function apply(next: string | null, label: string): boolean {
       if (!current()) {
         if (doc.sameSession()) notify(t('imageDocChanged'))
@@ -173,6 +176,6 @@ export function createImageWriteback({ editor, io, getSettings, prompt, notify }
       await insert(begin(), file, name, ref)
     },
     insertFiles: (files: readonly (File | string)[], ref: ImageInsertRef, pasted = false) =>
-      batch(begin(), files, ref, pasted),
+      batch(begin(), files, ref, { pasted }),
   }
 }

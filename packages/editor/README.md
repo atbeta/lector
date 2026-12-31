@@ -38,6 +38,14 @@ IR 视图：未聚焦块自绘预览 DOM，聚焦块挂裸 CodeMirror 6 编该�
 
 执行 `bun test packages/editor/test/blockSurface.test.ts packages/editor/test/mdastSync.test.ts` 验证替换、保存回执和预览树更新。
 
+## 文档菜单
+
+- `documentMenus.ts` 连接正文右键、块把手和文件按钮。`documentMenuTarget.ts` 从当前编辑器容器提取块、任务、链接、选区和表单控件，交给 `menuTarget.ts` 判定优先级。任务的点击与右键使用同一份块内索引和原始勾选态。
+- `documentMenuItems.ts` 生成标签、顺序、分隔线和禁用状态。`menuPolicy.ts` 在展示和执行时检查权限。阅读档保留复制、查找等操作，唯一允许修改正文的菜单项是勾选任务。表单编辑权限由控件自身决定。
+- `documentMenuCommands.ts` 执行正文、表单、链接和文件命令。剪切整块先确认复制成功，再校验文档、档位、块对象和原文。表格和选图对话框返回时也要核对目标。已经插入的图片占位仍可在切档后完成写回。
+
+执行 `bun test menuTarget documentMenuItems menuPolicy imageWriteback` 验证菜单规则和延迟操作。浏览器会话测试覆盖剪贴板失败、选区变化、切档和同路径重开。
+
 ## 图片插入和上传
 
 - `imageController.ts` 负责图片菜单、预览事件和依赖装配。`imageTransfer.ts` 识别粘贴与拖放的文件和落点，整批交给同一个请求处理。

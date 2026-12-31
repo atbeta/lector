@@ -135,3 +135,43 @@ test('旧会话的上传失败和替换选择器异常不在新文档弹提示',
   expect(f.changes).toEqual([])
   expect(f.notices).toEqual([])
 })
+
+test('图片菜单在选择器返回前失效时不插入占位，也不落盘', async () => {
+  let editable = true
+  let saves = 0
+  const f = fixture({
+    async pickImageFiles() { editable = false; return [file] },
+    async saveImage() { saves++; return { relative_path: 'a.png', abs_path: null } },
+  })
+  await f.images.pickAndInsert({ type: 'caret' }, () => editable)
+  expect(f.text()).toBe('正文')
+  expect(saves).toBe(0)
+})
+
+test('图片菜单启动上传后切入阅读档，完成时不改正文或登记撤销', async () => {
+  let editable = true
+  const f = fixture({
+    async runImageCommand() {
+      editable = false
+      return { ok: true, url: 'https://host/a.png' }
+    },
+  })
+  const block = parseBlocks('![a](a.png)')[0]!
+  await f.images.target(block, 0, () => editable).upload('/a.png')
+  expect(block.raw).toBe('![a](a.png)')
+  expect(f.changes).toEqual([])
+  expect(f.notices).not.toContain(t('imageUploaded'))
+})
+
+test('菜单批量选图时切回阅读档，首张完成写回，后续图片不再插入', async () => {
+  let editable = true
+  const f = fixture({
+    async pickImageFiles() { return [file, new File(['def'], 'b.png')] },
+    async saveImage(_path, name) {
+      editable = false
+      return { relative_path: name, abs_path: null }
+    },
+  })
+  await f.images.pickAndInsert({ type: 'caret' }, () => editable)
+  expect(f.text()).toBe('正文![](a.png)')
+})

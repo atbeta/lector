@@ -1,7 +1,7 @@
 // 右键分派的判定表。这块逻辑的难点全在**优先级**，而优先级错了界面不会报错
 // ——只会弹出一份"看着挺合理"的菜单，或者什么都不弹。所以逐条钉住。
 //
-// 不需要浏览器：这里测的是纯函数，DOM 探测在 documentMenus.ts 的薄适配层里。
+// 不需要浏览器：这里测的是纯函数，DOM 探测在 documentMenuTarget.ts 里。
 import { describe, expect, test } from 'bun:test'
 import { resolveMenuDecision, withSelectionActions, type MenuHints } from '../src/menuTarget.ts'
 

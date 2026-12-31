@@ -50,11 +50,11 @@ export function createBlockContent({
     }
   }
 
-  function openTableForBlock(block: BlockView, initialCell?: TablePosition): void {
+  function openTableForBlock(block: BlockView, initialCell?: TablePosition, current: () => boolean = () => true): void {
     if (!isLive(block)) return
     const source = block.raw
     function apply(md: string): boolean {
-      return editBlock(block, source, md, t('menuUndoTable'))
+      return current() && editBlock(block, source, md, t('menuUndoTable'))
     }
     openTableEditor({
       source,

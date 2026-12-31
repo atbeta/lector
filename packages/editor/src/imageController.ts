@@ -15,6 +15,7 @@ import {
   saveImage,
   stageImage,
 } from '@lector/shell-web'
+import { protectMenu } from './menuPolicy.ts'
 import { getSettings } from './settings.ts'
 import { showPrompt } from './dialog.ts'
 import { showInLightbox } from './lightbox.ts'
@@ -81,12 +82,14 @@ export function createImageController({ editor, io = defaultImageIO }: {
    */
   function imageMenuItems(img: HTMLImageElement): ContextMenuItem[] {
     const target = imageTarget(img)
-    const actions = target?.index != null ? actionsFor(target.block, target.index) : null
+    const raw = target?.block.raw
+    const live = () => !target || (target.block.raw === raw && editor.getSession().blocks.includes(target.block))
+    const canEdit = () => editor.getViewMode() === 'edit' && live()
+    const actions = target?.index != null ? actionsFor(target.block, target.index, canEdit) : null
     const items: ContextMenuItem[] = [
       { label: t('imageView'), run: () => showInLightbox(img.src, img.alt) },
     ]
     if (target) {
-      // mutates：改文档的项阅读档不出现——过滤在 documentMenus 的 forMode()
       const mdIndex = target.index
       if (mdIndex != null && actions) {
         items.push({ label: t('imageEditAlt'), mutates: true, run: () => void actions.editAlt() })
@@ -97,7 +100,6 @@ export function createImageController({ editor, io = defaultImageIO }: {
         items.push({ label: t('imageEditSource'), mutates: true, run: () => editor.focusBlock(target.block.id) })
       }
       // 块级动作：图片块也是块，删除/插入段落与普通块共用同一套 operations
-      // （mutates：阅读档不出现，过滤在 documentMenus 的 forMode()，与块菜单同一规矩）
       items.push({
         separatorBefore: true,
         label: t('imageDelete'),
@@ -149,17 +151,8 @@ export function createImageController({ editor, io = defaultImageIO }: {
         run: () => void actions.upload(local),
       })
     }
-    // 菜单可能跨过一次重开，结构命令只接受 id，需要在这里额外核对块对象。
-    if (target) {
-      for (const item of items) {
-        if (!item.mutates || !item.run) continue
-        const run = item.run
-        item.run = () => {
-          if (editor.getSession().blocks.includes(target.block)) run()
-        }
-      }
-    }
-    return items
+    // 左键和右键都可能打开这份菜单。结构命令只收 id，执行前必须复核原块对象。
+    return protectMenu(items, editor.getViewMode, () => img.isConnected && live())
   }
 
   async function copyDisplayedImage(source: string): Promise<void> {

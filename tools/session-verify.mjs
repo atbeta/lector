@@ -179,6 +179,187 @@ await verify('整篇编辑器视图与滚动容器一致，只有普通源码档
   assert.deepEqual(result, [[true, true, 'source'], [true, false, null], true])
 })
 
+for (const scenario of ['cut-ok', 'cut-failed', 'cut-edit', 'cut-read', 'cut-reopen', 'read', 'reopen']) {
+  await verify('块菜单执行时复核目标，剪切等复制成功 · ' + scenario, async page => {
+    const result = await page.evaluate(async scenario => {
+      const { editor, files, contentEl, setMode } = window.__it
+      const { createDocumentMenus } = await import('/src/documentMenus.ts')
+      const { t } = await import('/src/i18n.ts')
+      const menus = createDocumentMenus({ editor, files, contentEl })
+      const path = '/review/menu.md'
+      files.loadSession(path, 'one\n\ntwo')
+      await setMode('edit')
+      await editor.render()
+      const block = editor.getSession().blocks[0]
+      const opened = menus.openBlockMenu(editor.getBlockElement(block.id), 5, 10)
+      const cut = scenario.startsWith('cut-')
+      const label = t(cut ? 'menuCutBlock' : 'menuDeleteBlock')
+      const button = [...document.querySelectorAll('.context-item')].find(b => b.firstChild.textContent === label)
+      const gate = Promise.withResolvers()
+      const copies = []
+      navigator.clipboard.writeText = text => { copies.push(text); return gate.promise }
+      document.execCommand = () => false
+      if (cut) button.click()
+      const pending = editor.allRawText()
+      if (scenario.endsWith('reopen')) files.loadSession(path, 'new\n\nfile')
+      if (scenario.endsWith('read')) await setMode('read')
+      if (scenario === 'cut-edit') editor.operations.setBlockRaw(block, 'edited')
+      if (!cut) button.click()
+      else if (scenario === 'cut-failed') gate.reject(new Error('denied'))
+      else gate.resolve()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      const after = editor.allRawText()
+      return [opened, copies, pending, after, editor.undo(), editor.allRawText()]
+    }, scenario)
+    const original = 'one\n\ntwo'
+    const expected = scenario.endsWith('reopen') ? 'new\n\nfile' : scenario === 'cut-edit' ? 'edited\n\ntwo' : original
+    const deleted = scenario === 'cut-ok'
+    assert.deepEqual(result, [true, scenario.startsWith('cut-') ? ['one'] : [], original,
+      deleted ? 'two' : expected, deleted, expected])
+  })
+}
+
+await verify('阅读档右键任务复选框只勾选目标任务，保留重复项和行尾', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files, contentEl, setMode } = window.__it
+    const { createDocumentMenus } = await import('/src/documentMenus.ts')
+    const { t } = await import('/src/i18n.ts')
+    files.loadSession('/review/tasks.md', '- [ ] item\r\n- [ ] item\r\n')
+    await setMode('read')
+    await editor.render()
+    const menus = createDocumentMenus({ editor, files, contentEl })
+    const box = contentEl.querySelectorAll('li.task input')[1]
+    menus.onContextMenu({ target: box, preventDefault() {} })
+    const items = [...document.querySelectorAll('.context-item')]
+    const labels = items.map(item => item.firstChild.textContent)
+    items.find(item => item.firstChild.textContent === t('menuCheck'))?.click()
+    return [labels.join() === [t('menuCheck'), t('menuCopyText')].join(), editor.file.captureDraft()]
+  })
+  assert.deepEqual(result, [true, '- [ ] item\r\n- [x] item\r\n'])
+})
+
+for (const scenario of ['success', 'moved', 'edited', 'detached', 'readonly', 'blur']) {
+  await verify('表单粘贴只提交到原输入框与原选区 · ' + scenario, async page => {
+    const result = await page.evaluate(async scenario => {
+      const { editor, files, contentEl } = window.__it
+      const { createDocumentMenus } = await import('/src/documentMenus.ts')
+      const { t } = await import('/src/i18n.ts')
+      const field = document.createElement('textarea')
+      document.body.append(field)
+      field.value = 'abc'
+      field.focus()
+      field.setSelectionRange(1, 2)
+      let events = 0
+      field.addEventListener('input', () => events++)
+      const gate = Promise.withResolvers()
+      navigator.clipboard.readText = () => gate.promise
+      const menus = createDocumentMenus({ editor, files, contentEl })
+      menus.onContextMenu({ target: field, preventDefault() {} })
+      const items = [...document.querySelectorAll('.context-item')]
+      items.find(item => item.firstChild.textContent === t('menuPaste')).click()
+      if (scenario === 'moved') field.setSelectionRange(2, 3)
+      if (scenario === 'edited') field.value = 'new'
+      if (scenario === 'detached') field.remove()
+      if (scenario === 'readonly') field.readOnly = true
+      if (scenario === 'blur') document.body.appendChild(document.createElement('input')).focus()
+      gate.resolve('x')
+      await new Promise(resolve => setTimeout(resolve, 0))
+      return [field.value, events]
+    }, scenario)
+    assert.deepEqual(result, scenario === 'success' ? ['axc', 1] : [scenario === 'edited' ? 'new' : 'abc', 0])
+  })
+}
+
+await verify('表格菜单弹窗打开后切回阅读档，确认时不写回', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files, contentEl, setMode } = window.__it
+    const { createDocumentMenus } = await import('/src/documentMenus.ts')
+    const { t } = await import('/src/i18n.ts')
+    const raw = '| a | b |\n|---|---|\n| 1 | 2 |'
+    files.loadSession('/review/table.md', raw)
+    await setMode('edit')
+    await editor.render()
+    const menus = createDocumentMenus({ editor, files, contentEl })
+    menus.onContextMenu({ target: contentEl.querySelector('td'), preventDefault() {} })
+    const items = [...document.querySelectorAll('.context-item')]
+    items.find(item => item.firstChild.textContent === t('menuEditTable')).click()
+    const card = document.querySelector('.table-editor-card')
+    const field = card.querySelector('textarea')
+    field.value = 'late'
+    field.dispatchEvent(new Event('input'))
+    await setMode('read')
+    card.querySelector('.modal-header .btn-primary').click()
+    return [editor.allRawText() === raw, editor.file.state().revision, editor.undo()]
+  })
+  assert.deepEqual(result, [true, 0, false])
+})
+
+await verify('旧文件菜单不能关闭同路径重开的文档，按钮再点击可收起', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files, contentEl } = window.__it
+    const { createDocumentMenus } = await import('/src/documentMenus.ts')
+    const { t } = await import('/src/i18n.ts')
+    let closes = 0
+    const menus = createDocumentMenus({ editor, contentEl, files: {
+      ...files, currentDiskPath: () => '/review/a.md', closeFile: () => { closes++ },
+    } })
+    files.loadSession('/review/a.md', 'one')
+    const btn = document.body.appendChild(document.createElement('button'))
+    menus.openFileMenu(btn)
+    menus.openFileMenu(btn)
+    const closed = !document.querySelector('.context-menu')
+    menus.openFileMenu(btn)
+    const items = [...document.querySelectorAll('.context-item')]
+    const close = items.find(b => b.firstChild.textContent === t('menuCloseFile'))
+    files.loadSession('/review/a.md', 'two')
+    close.click()
+    return [closed, closes]
+  })
+  assert.deepEqual(result, [true, 0])
+})
+
+await verify('图片菜单切回阅读档后拒绝旧删除操作，新的菜单仍可查看原图', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files, contentEl, setMode } = window.__it
+    const { createDocumentMenus } = await import('/src/documentMenus.ts')
+    const { createImageController } = await import('/src/imageController.ts')
+    const { t } = await import('/src/i18n.ts')
+    files.loadSession('/review/img.md', '![old](a.png)\n\nend')
+    await setMode('edit')
+    await editor.render()
+    const { imageMenuItems } = createImageController({ editor })
+    const menus = createDocumentMenus({ editor, files, contentEl, imageMenuItems })
+    const open = () => {
+      menus.onContextMenu({ target: contentEl.querySelector('img'), preventDefault() {} })
+      return [...document.querySelectorAll('.context-item')]
+    }
+    const remove = open().find(b => b.firstChild.textContent === t('imageDelete'))
+    await setMode('read')
+    remove.click()
+    const labels = open().map(b => b.firstChild.textContent)
+    return [editor.file.state().revision, labels.includes(t('imageView')), labels.includes(t('imageDelete'))]
+  })
+  assert.deepEqual(result, [0, true, false])
+})
+
+await verify('右键打开文内链接按当前正文跳转，不调用外部浏览器', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files, contentEl } = window.__it
+    const { createDocumentMenus } = await import('/src/documentMenus.ts')
+    const { t } = await import('/src/i18n.ts')
+    files.loadSession('/review/anchor.md', '[link](#chapter)\n\n# Chapter')
+    await editor.render()
+    let scrolled = 0
+    contentEl.querySelector('h1').scrollIntoView = () => { scrolled++ }
+    const menus = createDocumentMenus({ editor, files, contentEl })
+    menus.onContextMenu({ target: contentEl.querySelector('a'), preventDefault() {} })
+    const items = [...document.querySelectorAll('.context-item')]
+    items.find(b => b.firstChild.textContent === t('menuOpenLink')).click()
+    return scrolled
+  })
+  assert.equal(result, 1)
+})
+
 for (const scenario of ['large', 'source', 'block', 'reopen', 'selection', 'edit']) {
   await verify('编辑器菜单粘贴只写入发起时的文档和选区 · ' + scenario, async page => {
     const result = await page.evaluate(async scenario => {

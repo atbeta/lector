@@ -13,6 +13,7 @@ import type { DocumentEditor } from './documentEditor.ts'
 import type { FileController } from './fileController.ts'
 import type { EditorChrome } from './editorChrome.ts'
 import type { createOutline } from './outline.ts'
+import { taskAt } from './documentMenuTarget.ts'
 import type { DocumentMenus } from './documentMenus.ts'
 import type { Sidebar } from './sidebar.ts'
 import type { createReadingPositionController } from './readingPositionController.ts'
@@ -102,16 +103,8 @@ export function bindAppEvents({ editor, files, chrome, outline, menus, insertIma
     const box = (e.target as HTMLElement).closest<HTMLInputElement>('li.task input[type=checkbox]')
     if (box && box.closest('.preview')) {
       e.preventDefault()
-      const blockEl = box.closest<HTMLElement>('.block')
-      const id = blockEl?.dataset.blockId
-      const block = id ? editor.getSession().blocks.find((b) => b.id === id) : undefined
-      const li = box.closest('li.task')
-      if (block && blockEl && li) {
-        const items = Array.from(blockEl.querySelectorAll('li.task'))
-        // 目标态读 defaultChecked（渲染时源码属性的镜像），不读 box.checked：
-        // 浏览器在事件派发前就已经把复选框原生翻转了，读 checked 拿到的永远是反值。
-        editor.operations.toggleTaskItem(block, items.indexOf(li), !box.defaultChecked)
-      }
+      const task = taskAt(box, editor.getSession().blocks)
+      if (task) editor.operations.toggleTaskItem(task.block, task.index, !task.checked)
       return
     }
     // 只读模式：块点击不抢 focus，只在末车是「点上」时（mermaid 容器、表格预览）交给各自处理。
