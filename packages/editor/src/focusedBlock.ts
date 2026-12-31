@@ -156,10 +156,9 @@ export function createFocusedBlock({
       cm.view.focus()
       if (intent) placeCaret(cm.view, intent)
     }
-    // 按字符偏移落点不需要布局，当场聚焦。拖到下一帧的话，替换选区后紧接着
-    // 敲的下一个字会落在还没聚焦的编辑器外面，等于丢字。
-    // 靠坐标落点要等这一帧排完，否则 posAtCoords 读到的是空的。
-    if (!intent || intent.mode === 'pos') place()
+    // 字符偏移和不带横坐标的段首、段尾立即生效，紧接着的方向键才能读到正确选区。
+    // 鼠标点击和上下跨块需要等布局完成，才能用 posAtCoords 定位。
+    if (!intent || intent.mode === 'pos' || intent.x == null) place()
     else caretFrame = requestAnimationFrame(place)
   }
 

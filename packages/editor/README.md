@@ -4,7 +4,9 @@ IR 视图：未聚焦块自绘预览 DOM，聚焦块挂裸 CodeMirror 6 编该�
 
 ## 编辑器与文件操作
 
-- `documentEditor.ts` 装配编辑器，选择当前的 `DocumentSurface`，发布正文变更和视图通知。
+- `documentEditor.ts` 装配每个编辑器的会话、渲染、历史、焦点和文件接口。只有 `main.ts` 在运行时导入这个入口，菜单、快捷键和外框通过类型声明各自需要的能力。
+- `activeSurface.ts` 按实际挂载状态选择块档、源码档或大文件档。切档过程中目标档位可能已经改变，结算旧正文时仍要读旧承载。保存回执交给此时挂载的承载，源码档还要同步旧块表的磁盘基线。
+- `editorChanges.ts` 管理视图和正文订阅。先更新会话脏状态与页面标记，再通知大纲、草稿和状态栏。只有编辑推进修订号，只有编辑和保存成功通知草稿。回调内重开文档会终止旧会话的通知。
 - `documentLifecycle.ts` 负责打开、重载和关闭。打开时先按大小和首屏密度决定是否使用大文件档。长文的尾部解析任务在通知视图前就交给当前会话，避免视图回调重开文档后，旧任务才开始运行。
 - `documentModes.ts` 负责切档时交接正文、历史和块表。进入源码档时分别传入当前正文和磁盘原文。离开前先取得保留原行尾的快照，只有正文变化时才重建块表。关闭文件时直接释放旧视图和历史。
 - `documentFile.ts` 提供 `editor.file`。文件层通过 `state()` 读取值快照，通过 `captureSave()` 获取已还原 BOM 和行尾的内容。写盘成功后调用同一快照的 `commit()`，让编辑器更新基线。返回 `dirty` 表示还有未保存的后续编辑，`stale` 表示回执已失效。
@@ -14,7 +16,7 @@ IR 视图：未聚焦块自绘预览 DOM，聚焦块挂裸 CodeMirror 6 编该�
 
 保存前结算聚焦块，定时草稿只读正文。写盘期间允许切档，回执由当前承载对照实际写出的快照更新基线。每次写盘只能结束自己的保存状态。
 
-在仓库根目录执行 `bun test packages/editor/test/documentLifecycle.test.ts packages/editor/test/documentFile.test.ts` 验证加载、切档和保存，执行 `bun run verify:ui -- --strict --session-only` 验证真实编辑器和草稿流程。
+在仓库根目录执行 `bun test documentLifecycle documentFile editorChanges blockSurface` 验证加载、切档、通知和保存，执行 `bun run verify:ui -- --strict --session-only` 验证真实编辑器和草稿流程。
 
 ## 打开文件、窗口换绑与外部修改
 
@@ -29,6 +31,7 @@ IR 视图：未聚焦块自绘预览 DOM，聚焦块挂裸 CodeMirror 6 编该�
 
 ## 正文读写与块内编辑
 
+- 菜单粘贴通过 `DocumentSurface.capturePaste()` 记录发起时的 CM、正文和选区。异步读完剪贴板后，三者仍一致才提交事务。光标按 CM 归一化后的文本长度定位。
 - `blockSurface.ts` 实现块档的 `DocumentSurface`。图片插入和占位替换优先通过聚焦块的 CM 事务处理。占位还在未解析的文末时，先完成解析，再定位并修改实际的块。
 - `blockText.ts` 统一更新块原文、脏标记和预览树。键入时立即更新原文，失焦或保存时再解析。待解析的输入跟随块对象，重建块表时复用 id 不会继承旧输入。
 - 查找栏只在块档提供替换。全部替换先收集改动后的定义，再解析引用，最后统一通知正文变更。仅清理原文有变化的块的历史。进入或离开源码档时关闭查找栏，避免操作旧正文。

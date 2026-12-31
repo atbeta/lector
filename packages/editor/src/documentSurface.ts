@@ -52,6 +52,8 @@ export interface DocumentSurface {
   /** 正文滚动容器。 */
   scroller(): HTMLElement | null
   insertAtCaret(md: string): void
+  /** 菜单粘贴异步读剪贴板，只能替换发起时的选区。 */
+  capturePaste(): ((text: string) => void) | null
   /** 纯文本替换第一处命中；没命中返回 false。 */
   replaceText(find: string, replacement: string): boolean
   /** 查找栏的接入参数；整篇 CM 还没挂上时返回 null。 */
@@ -101,6 +103,23 @@ export function insertIntoView(view: EditorView, text: string, scrollIntoView: b
   })
 }
 
+export function captureViewPaste(getView: () => EditorView | null): ((text: string) => void) | null {
+  const view = getView()
+  if (!view) return null
+  const { doc, selection } = view.state
+  return text => {
+    if (!text || getView() !== view || view.state.doc !== doc || !view.state.selection.eq(selection)) return
+    const { from, to } = selection.main
+    // 剪贴板可能带 CRLF，光标偏移按 CM 实际插入的长度计算。
+    const insert = view.state.toText(text)
+    view.dispatch({
+      changes: { from, to, insert },
+      selection: { anchor: from + insert.length },
+      userEvent: 'input.paste',
+    })
+  }
+}
+
 export function replaceInView(view: EditorView, find: string, replacement: string): boolean {
   const at = view.state.doc.toString().indexOf(find)
   if (at < 0) return false
@@ -123,6 +142,7 @@ export function createWholeDocumentSurface(deps: WholeDocumentSurfaceDeps): Docu
     markSaved: (snapshot) => deps.markSaved(snapshot),
     wholeView: () => deps.view(),
     scroller: () => deps.view()?.scrollDOM ?? null,
+    capturePaste: () => captureViewPaste(deps.view),
     insertAtCaret: (md) => {
       const view = deps.view()
       if (view) insertIntoView(view, md, true)

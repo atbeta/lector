@@ -123,6 +123,97 @@ await verify('编辑器可独立切档，订阅随实例隔离，退订后不再
   })
 })
 
+await verify('大纲、草稿和状态栏在编辑与保存时读到同一版本的脏状态', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files } = window.__it
+    files.loadSession('/review/dirty.md', '# 旧标题', 1)
+    const events = []
+    const record = kind => {
+      const { revision, dirty } = editor.file.state()
+      events.push([kind, revision, dirty, document.documentElement.classList.contains('dirty')])
+    }
+    editor.subscribeView({
+      onModeChange() {}, refreshOutline: () => record('outline'), onDirty: () => record('dirty'),
+      resetOutline() {}, renderOutline() {}, restoreReadingPosition() {}, scheduleRecordPosition() {}, onStatus() {},
+    })
+    editor.file.onContentChange(() => record('content'))
+    editor.replaceInDocument('旧标题', '新标题')
+    await files.persistToDisk()
+    return events
+  })
+  assert.deepEqual(result, [true, false].flatMap(dirty =>
+    ['outline', 'content', 'dirty'].map(kind => [kind, 1, dirty, dirty])))
+})
+
+await verify('大纲刷新时重开同路径，旧编辑不能触发新会话的草稿通知', async page => {
+  const result = await page.evaluate(() => {
+    const { editor, files } = window.__it
+    const path = '/review/reentrant.md'
+    files.loadSession(path, '旧正文', 1)
+    const events = []
+    editor.file.onContentChange(() => events.push(editor.file.captureDraft()))
+    const stop = editor.subscribeView({
+      onModeChange() {}, onDirty() {}, resetOutline() {}, renderOutline() {},
+      restoreReadingPosition() {}, scheduleRecordPosition() {}, onStatus() {},
+      refreshOutline() { stop(); files.loadSession(path, '新正文', 1) },
+    })
+    editor.replaceInDocument('旧', '改')
+    return [events, editor.allRawText(), editor.file.state().dirty]
+  })
+  assert.deepEqual(result, [[], '新正文', false])
+})
+
+await verify('整篇编辑器视图与滚动容器一致，只有普通源码档提供全文统计', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files, setMode } = window.__it
+    const inspect = () => [editor.getCmView()?.scrollDOM === editor.activeScroller(),
+      editor.isSourceMode(), editor.sourcePlainText()]
+    files.loadSession('/review/a.md', 'source', 1)
+    await setMode('source')
+    const source = inspect()
+    files.loadSession('/review/b.md', 'large', 2, 22_000_000)
+    const large = inspect()
+    await files.closeFile()
+    return [source, large, editor.getCmView() === null]
+  })
+  assert.deepEqual(result, [[true, true, 'source'], [true, false, null], true])
+})
+
+for (const scenario of ['large', 'source', 'block', 'reopen', 'selection', 'edit']) {
+  await verify('编辑器菜单粘贴只写入发起时的文档和选区 · ' + scenario, async page => {
+    const result = await page.evaluate(async scenario => {
+      const { editor, files, contentEl, setMode } = window.__it
+      const { createDocumentMenus } = await import('/src/documentMenus.ts')
+      const { t } = await import('/src/i18n.ts')
+      const menus = createDocumentMenus({ editor, files, contentEl })
+      const gate = Promise.withResolvers()
+      let reads = 0
+      navigator.clipboard.readText = () => { reads++; return gate.promise }
+      const path = '/review/paste.md'
+      files.loadSession(path, 'abc', 1, scenario === 'large' ? 22_000_000 : undefined)
+      if (scenario === 'block') {
+        await setMode('edit')
+        editor.focusBlock(editor.getSession().blocks[0].id)
+      } else await setMode('source')
+      const view = editor.getCmView()
+      view.dispatch({ selection: { anchor: 1, head: 2 } })
+      menus.onContextMenu({ target: contentEl.querySelector('.cm-content'), preventDefault() {} })
+      const items = [...document.querySelectorAll('.context-item')]
+      items.find(item => item.firstChild.textContent === t('menuPaste')).click()
+      if (scenario === 'reopen') files.loadSession(path, 'new', 1)
+      if (scenario === 'selection') view.dispatch({ selection: { anchor: 3 } })
+      if (scenario === 'edit') view.dispatch({ changes: { from: 3, insert: '!' } })
+      gate.resolve(['selection', 'edit', 'reopen'].includes(scenario) ? 'x' : 'x\r\ny')
+      await new Promise(resolve => setTimeout(resolve, 0))
+      return [reads, editor.allRawText(), editor.file.state().dirty, editor.getCmView()?.state.selection.main.head]
+    }, scenario)
+    if (scenario === 'edit') assert.deepEqual(result, [1, 'abc!', true, 2])
+    else if (scenario === 'reopen') assert.deepEqual(result, [1, 'new', false, 0])
+    else if (scenario === 'selection') assert.deepEqual(result, [1, 'abc', false, 3])
+    else assert.deepEqual(result, [1, 'ax\nyc', true, 4])
+  })
+}
+
 await verify('重置编辑器释放所有正文节点和大文件统计，空态不再被迟到的绘制覆盖', async page => {
   const result = await page.evaluate(async () => {
     const { editor, contentEl, setMode } = window.__it
@@ -348,8 +439,11 @@ await verify('方向键跨块的延迟聚焦不能落进复用同一块 id 的�
     const first = editor.getSession().blocks[0]
     editor.focusBlock(first.id, { mode: 'end' })
     const right = () => {
+      const view = editor.getCmView()
+      const { doc, selection } = view.state
+      if (!selection.main.empty || selection.main.head !== doc.length) throw Error('按键前光标未到段尾')
       const key = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })
-      editor.getCmView().contentDOM.dispatchEvent(key)
+      view.contentDOM.dispatchEvent(key)
       return key.defaultPrevented
     }
     const scheduled = right()
@@ -359,11 +453,12 @@ await verify('方向键跨块的延迟聚焦不能落进复用同一块 id 的�
     const nextTask = () => new Promise(resolve => setTimeout(resolve, 0))
     await nextTask()
     const before = editor.getCmView().state.doc.toString()
-    right()
+    const moved = right()
     await nextTask()
-    return [scheduled, before, editor.getCmView().state.doc.toString()]
+    const view = editor.getCmView()
+    return [scheduled, before, moved, view.state.doc.toString(), view.state.selection.main.head, view.hasFocus]
   })
-  assert.deepEqual(result, [true, 'cc', 'dd'])
+  assert.deepEqual(result, [true, 'cc', true, 'dd', 0, true])
 })
 
 await verify('拆段再合并后，原段落仍保留输入历史和光标', async page => {

@@ -22,7 +22,7 @@ export function createDocumentMenus({
 }: {
   editor: Pick<
     DocumentEditor,
-    'getViewMode' | 'getSession' | 'getCmView' | 'allRawText' | 'openFind' | 'operations' | 'undo' | 'redo'
+    'getViewMode' | 'getSession' | 'capturePaste' | 'allRawText' | 'openFind' | 'operations' | 'undo' | 'redo'
   >
   files: Pick<FileController, 'currentDiskPath' | 'openDefaultApp' | 'openWithLabel' | 'revealCurrent' | 'closeFile'>
   imageMenuItems: (img: HTMLImageElement) => ContextMenuItem[]
@@ -86,18 +86,8 @@ export function createDocumentMenus({
           // 走 readClipboard()：壳里是 IPC 命令（webview 自己的 readText 在 macOS 上
           // 一律被拒，菜单里那一项因此长期只会弹「请用 ⌘V」）。
           // 仍然留失败回执：浏览器预览和真的读不到时，要告诉用户走 ⌘V，别让人以为应用坏了。
-          void readClipboard()
-            .then((text) => {
-              const view = editor.getCmView()
-              if (!text || !view) return
-              const sel = view.state.selection.main
-              view.dispatch({
-                changes: { from: sel.from, to: sel.to, insert: text },
-                selection: { anchor: sel.from + text.length },
-                userEvent: 'input',
-              })
-            })
-            .catch(() => showToast(t('menuPasteFailed')))
+          const paste = editor.capturePaste()
+          if (paste) void readClipboard().then(paste).catch(() => showToast(t('menuPasteFailed')))
         },
       },
       { label: t('menuSelectAll'), hint: mod('A'), run: run('selectAll') },

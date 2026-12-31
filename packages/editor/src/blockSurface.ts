@@ -3,7 +3,9 @@ import { captureBlockSave, rebaseBlocks, refreshBlockDirty } from './blockBaseli
 import type { BlockOperations } from './blockOperations.ts'
 import type { BlockText } from './blockText.ts'
 import type { DocumentSession } from './documentSession.ts'
-import { insertIntoView, replaceInView, type BlockFindHost, type DocumentSurface } from './documentSurface.ts'
+import {
+  captureViewPaste, insertIntoView, replaceInView, type BlockFindHost, type DocumentSurface,
+} from './documentSurface.ts'
 import { replaceFind } from './findMatch.ts'
 import type { createFocusedBlock } from './focusedBlock.ts'
 
@@ -53,6 +55,7 @@ export function createBlockSurface({
     markSaved: snapshot => rebaseBlocks(session, snapshot),
     wholeView: () => null,
     scroller: () => contentEl,
+    capturePaste: () => captureViewPaste(focus.getView),
     insertAtCaret(md) {
       const view = focus.getView()
       if (view) insertIntoView(view, md, false)

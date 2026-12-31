@@ -4,7 +4,7 @@ import { createFocusedBlock } from './focusedBlock.ts'
 import { setCurrentMdPath } from './asset.ts'
 import { findBar, closeFindBar, refreshFindBar } from './findBar.ts'
 import { showToast } from './feedback.ts'
-import { outlineNeedsRefresh } from './outlineModel.ts'
+import { createEditorChanges, type EditorViewObserver } from './editorChanges.ts'
 import { createBlockRenderer } from './blockRenderer.ts'
 import { createProgressiveParse } from './progressiveParse.ts'
 import type { PreviewSettings } from './blockPaint.ts'
@@ -12,30 +12,18 @@ import { previewSettings } from './previewSettings.ts'
 import { createBlockSurface } from './blockSurface.ts'
 import { createBlockText } from './blockText.ts'
 import { createFileDocument, type FileDocument } from './documentFile.ts'
-import { rebaseBlocks } from './blockBaseline.ts'
+import { createActiveSurface } from './activeSurface.ts'
 import { createDocumentModes } from './documentModes.ts'
 import { createDocumentLifecycle } from './documentLifecycle.ts'
 import { t } from './i18n.ts'
-import { createDocumentSession, sameVersion, type DocumentSession } from './documentSession.ts'
+import { createDocumentSession, type DocumentSession } from './documentSession.ts'
 import type { CaretIntent } from './caretNavigation.ts'
 import { createBlockOperations, type BlockOperations } from './blockOperations.ts'
 import { createLargeDocument } from './largeDocument.ts'
 import { createSourceEditor } from './sourceDocument.ts'
-import { createWholeDocumentSurface, type DocumentSurface } from './documentSurface.ts'
 import type { ViewMode } from './viewMode.ts'
 
-/** 外围视图就绪后再订阅。编辑器的创建和正文操作都不依赖这些视图。 */
-export interface EditorViewObserver {
-  onModeChange(): void
-  refreshOutline(): void
-  onDirty(): void
-  resetOutline(): void
-  renderOutline(): void
-  restoreReadingPosition(): void
-  scheduleRecordPosition(): void
-  /** 解析向前推进时刷新状态行。不走 onDirty，避免每片都重建大纲、记草稿。 */
-  onStatus(): void
-}
+export type { EditorViewObserver } from './editorChanges.ts'
 
 export interface DocumentEditor {
   getViewMode(): ViewMode
@@ -54,6 +42,7 @@ export interface DocumentEditor {
   defocus(): void
   finalizeFocused(): void
   allRawText(): string
+  capturePaste(): ((text: string) => void) | null
   insertImageMarkdownAtCaret(md: string): void
   replaceInDocument(find: string, replacement: string): boolean
   openFind(): void
@@ -69,33 +58,24 @@ export interface DocumentEditor {
 
 export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }): DocumentEditor {
   const session = createDocumentSession()
-  const observers = new Set<EditorViewObserver>()
-  function subscribeView(observer: EditorViewObserver): () => void {
-    observers.add(observer)
-    return () => observers.delete(observer)
-  }
-  function notifyView(event: keyof EditorViewObserver): void {
-    for (const observer of observers) observer[event]()
-  }
-
-  const contentListeners = new Set<() => void>()
-  function onContentChange(listener: () => void): () => void {
-    contentListeners.add(listener)
-    return () => contentListeners.delete(listener)
-  }
+  const { subscribeView, notifyView, onContentChange, markDirty, refreshDirty } = createEditorChanges({
+    session,
+    isDirty: () => surface().isDirty(),
+    setDirtyIndicator: dirty => document.documentElement.classList.toggle('dirty', dirty),
+  })
 
   const blockText = createBlockText(session)
   const large = createLargeDocument({
     contentEl,
     getSourceText: () => session.source?.text ?? '',
-    onDirty: () => markDirty(),
+    onDirty: markDirty,
     onScroll: () => notifyView('scheduleRecordPosition'),
     onWordsReady: () => notifyView('onStatus'),
   })
 
   const sourceEditor = createSourceEditor({
     contentEl,
-    onDocChanged: () => markDirty(),
+    onDocChanged: markDirty,
     onScroll: () => notifyView('scheduleRecordPosition'),
     onUndoFallback: () => history.undoFallback(),
     onRedoFallback: () => history.redoFallback(),
@@ -125,7 +105,7 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
 
   const operations = createBlockOperations({
     session, text: blockText,
-    markDirty: () => markDirty(),
+    markDirty,
     render: () => render(),
     focusBlock: (id, intent) => focus.focusBlock(id, intent),
     forgetBlockViews: removed => focus.forgetBlockViews(removed),
@@ -141,7 +121,7 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
   })
 
   const history = createEditorHistory({
-    surface, operations,
+    surface: () => surface(), operations,
     findBlock: renderer.findBlock,
     reveal(id) {
       void render()
@@ -157,7 +137,7 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
       blockText.syncInput(block, raw)
       // 当前输入已经在 CM 内显示，预览设置变化时无需重挂。
       renderer.remember(block)
-      markDirty({ fromTyping: true, kind: block.kind })
+      markDirty(block.kind)
     },
     finalizeBlock(block) {
       blockText.finalize(block)
@@ -174,11 +154,6 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     beginMode: history.beginMode, focusBlock: focus.focusBlock,
   })
 
-  // ── 正文的三种承载（见 documentSurface.ts）──
-  // 读/写正文的功能一律走 surface()，不再按 sourceEditor.isActive() /
-  // large.isActive() 各写各的分支——0.39.x 那批 bug 全是「某个功能忘了
-  // 一个承载」。剩下的 isActive() 只属于承载自己的生命周期（挂载/卸载）。
-
   const blockSurface = createBlockSurface({
     session, contentEl, text: blockText, focus, operations, markDirty, render,
     flushParsing: parsing.flush,
@@ -186,69 +161,11 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     scrollTo: id => renderer.getElement(id)?.scrollIntoView({ behavior: 'auto', block: 'center' }),
   })
 
-  /** 源码档承载：正文在整篇 CM 里，块表只是切进来之前留着的旧物。 */
-  const sourceSurface = createWholeDocumentSurface({
-    kind: 'source',
-    view: () => sourceEditor.getView(),
-    text: () => sourceEditor.text(),
-    saveText: () => sourceEditor.saveText(),
-    isDirty: () => sourceEditor.isDirty(),
-    markSaved: (snapshot) => {
-      sourceEditor.markSaved(snapshot.text)
-      // 未离开源码档前块表仍停在挂载时。回到挂载内容也可能与新磁盘基线不同。
-      rebaseBlocks(session, snapshot)
-    },
-    revealFind: (hits, current) => sourceEditor.revealFind(hits, current),
-    clearFind: () => sourceEditor.clearFind(),
-    restoreWhole: (raw) => {
-      // 还在源码档：就地换内容，别卸载重挂（那会连撤销栈一起换掉）。
-      sourceEditor.replaceAll(raw)
-      return true
-    },
-  })
-
-  /** 大文件档承载：整篇裸 CM，不解析、不建块。 */
-  const largeSurface = createWholeDocumentSurface({
-    kind: 'large',
-    view: () => large.getView(),
-    text: () => large.largeText(),
-    saveText: () => large.saveText(),
-    isDirty: () => large.isDirty(),
-    markSaved: (snapshot) => large.markSaved(sameVersion(session, snapshot)),
-    revealFind: (hits, current) => large.revealFind(hits, current),
-    clearFind: () => large.clearFind(),
-    // 大文件档不支持切档撤销：正文太大，不存整篇快照。
-    restoreWhole: () => false,
-  })
-
-  /** 正文当前住在哪个承载——读/写正文的功能操作只走这一个分派点。 */
-  function surface(): DocumentSurface {
-    return large.isActive() ? largeSurface : sourceEditor.isActive() ? sourceSurface : blockSurface
-  }
+  const surface = createActiveSurface({ session, blocks: blockSurface, sourceEditor, large })
 
   /** 块 DOM 现在挂在 #content 里。源码档 / 大文件档都是整篇一个 CM，块不画。 */
   function blocksMounted(): boolean {
     return surface().kind === 'blocks'
-  }
-
-  function markDirty(opts?: { fromTyping?: boolean; kind?: string }) {
-    session.revision++
-    refreshDirty('edit', opts)
-  }
-
-  function refreshDirty(
-    reason: 'edit' | 'save' | 'refresh' = 'refresh',
-    opts?: { fromTyping?: boolean; kind?: string },
-  ) {
-    // 编辑可能增删标题、改级别或改文字（分裂/合并会换 id），
-    // 大纲不重建就会指着一批不存在的块——表现为高亮消失、点击无反应。
-    // 段落打字只改 raw，签名不会变，不必每键扫 50 个标题。
-    if (!opts?.fromTyping || outlineNeedsRefresh(opts.kind, false)) notifyView('refreshOutline')
-    session.dirty = surface().isDirty()
-    // 显隐交给样式（html.dirty .dirty-dot），这里只翻一个类，避免两处真相
-    document.documentElement.classList.toggle('dirty', session.dirty)
-    if (reason !== 'refresh') for (const listener of contentListeners) listener()
-    notifyView('onDirty')
   }
 
   function updatePreviewSettings(settings: PreviewSettings): void {
@@ -301,7 +218,7 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     getViewMode: modes.getViewMode,
     setViewMode: modes.setViewMode,
     subscribeView,
-    getCmView: () => sourceEditor.getView() ?? focus.getView(),
+    getCmView: () => surface().wholeView() ?? focus.getView(),
     isLarge: large.isActive,
     getLargeInfo: large.getInfo,
     activeScroller: () => surface().scroller(),
@@ -317,13 +234,17 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     defocus: focus.defocus,
     finalizeFocused: focus.finalizeFocused,
     allRawText: () => surface().text(),
+    capturePaste: () => surface().capturePaste(),
     insertImageMarkdownAtCaret,
     replaceInDocument: (find, replacement) => surface().replaceText(find, replacement),
     openFind,
     undo: history.undo,
     redo: history.redo,
     operations,
-    isSourceMode: sourceEditor.isActive,
-    sourcePlainText: () => (sourceEditor.isActive() ? sourceEditor.text() : null),
+    isSourceMode: () => surface().kind === 'source',
+    sourcePlainText() {
+      const active = surface()
+      return active.kind === 'source' ? active.text() : null
+    },
   }
 }

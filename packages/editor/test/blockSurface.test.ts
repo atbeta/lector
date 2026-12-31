@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { EditorState, type TransactionSpec } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import { createSourceDocument, parseBlocks } from '@lector/core'
+import { createActiveSurface } from '../src/activeSurface.ts'
 import { createBlockSurface } from '../src/blockSurface.ts'
 import { openBlockTable, rebuildBlockTable } from '../src/blockTable.ts'
 import { createBlockText } from '../src/blockText.ts'
@@ -82,6 +83,7 @@ test('图片占位只替换第一处，保存回执不能抹掉后续写回', ()
 
 test('无聚焦块时追加图片，未找到占位或同值写回都不重复渲染', () => {
   const { surface, events } = fixture('TOKEN')
+  expect(surface.capturePaste()).toBeNull()
   surface.insertAtCaret('![](a.png)')
   expect(surface.replaceText('missing', 'b')).toBe(false)
   expect(surface.replaceText('TOKEN', 'TOKEN')).toBe(true)
@@ -106,4 +108,73 @@ test('聚焦时通过 CM 事务插入和替换，光标位置按归一化后的�
   expect(state.doc.toString()).toBe('图\n$&.png')
   expect(dispatches).toBe(2)
   expect(events).toEqual([])
+})
+
+/** 跨档回执使用真实的块表，整篇 CM 只记录收到的原文和版本比较结果。 */
+function activeFixture() {
+  const { session, surface: blocks } = fixture('old')
+  const saved: Array<string | boolean> = []
+  let mounted = blocks.kind
+  let sourceText = 'old'
+  const shared = {
+    getView: () => null, isDirty: () => true, revealFind() {}, clearFind() {},
+  }
+  const surface = createActiveSurface({
+    session, blocks,
+    sourceEditor: {
+      ...shared, isActive: () => mounted === 'source',
+      text: () => sourceText, saveText: () => sourceText,
+      replaceAll(raw) { sourceText = raw },
+      markSaved(text) { saved.push(text) },
+    },
+    large: {
+      ...shared, isActive: () => mounted === 'large',
+      largeText() { throw new Error('判脏时不应读取大文件全文') },
+      saveText: () => 'large',
+      markSaved(sameRevision) { saved.push(sameRevision) },
+    },
+  })
+  return { surface, session, saved, mount(kind: typeof mounted) { mounted = kind } }
+}
+
+test('块档开始保存，源码档接收回执时仍保留后续编辑', () => {
+  const { surface, mount, session, saved } = activeFixture()
+  const snapshot = surface().captureSave(documentVersion(session))
+  mount('source')
+  expect(surface().restoreWhole('new')).toBe(true)
+  session.revision++
+  expect(acceptSave(session, snapshot, '/t/doc.md', 1)).toBe(true)
+  surface().markSaved(snapshot)
+  expect(saved).toEqual(['old'])
+  expect(surface().saveText()).toBe('new')
+})
+
+test('源码档写盘后回到挂载原文，旧块表必须和新磁盘基线比较', () => {
+  const { surface, mount, session, saved } = activeFixture()
+  const blocks = surface()
+  mount('source')
+  surface().restoreWhole('new')
+  const snapshot = surface().captureSave(documentVersion(session))
+  expect(acceptSave(session, snapshot, '/t/doc.md', 1)).toBe(true)
+  surface().markSaved(snapshot)
+  surface().restoreWhole('old')
+  mount('blocks')
+  expect(surface()).toBe(blocks)
+  expect(saved).toEqual(['new'])
+  expect(surface().isDirty()).toBe(true)
+  surface().replaceText('old', 'new')
+  expect(surface().isDirty()).toBe(false)
+})
+
+test('大文件按快照修订号移交保存结果，判脏和拒绝整篇回放都不拼全文', () => {
+  const { surface, mount, session, saved } = activeFixture()
+  mount('large')
+  const snapshot = surface().captureSave(documentVersion(session))
+  expect(snapshot.text).toBe('large')
+  surface().markSaved(snapshot)
+  session.revision++
+  surface().markSaved(snapshot)
+  expect(saved).toEqual([true, false])
+  expect(surface().isDirty()).toBe(true)
+  expect(surface().restoreWhole('unexpected')).toBe(false)
 })
