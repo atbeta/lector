@@ -21,14 +21,13 @@ interface FocusHost {
   history: Pick<EditorHistory, 'edited' | 'remember' | 'take' | 'forget' | 'undoFallback' | 'redoFallback'>
   blocksMounted(): boolean
   syncBlockText(block: BlockView, text: string): void
-  finalizeBlock(block: BlockView): void
-  markDirty(): void
+  finalizeBlock(block: BlockView, refresh: boolean): void
   render(): Promise<void>
 }
 
 /** focusedId 是下一次绘制的目标。已挂载的 CM 必须始终跟自己的块一起保存和释放。 */
 export function createFocusedBlock({
-  session, renderer, operations, history, blocksMounted, syncBlockText, finalizeBlock, markDirty, render,
+  session, renderer, operations, history, blocksMounted, syncBlockText, finalizeBlock, render,
 }: FocusHost) {
   let active: { block: BlockView; cm: CmHandle } | null = null
   let caretIntent: CaretIntent | null = null
@@ -164,7 +163,7 @@ export function createFocusedBlock({
 
   function finalizeFocused(): void {
     closeSelectionBubble()
-    if (active) finalizeBlock(active.block)
+    if (active) finalizeBlock(active.block, true)
   }
 
   function focusBlock(id: string, intent?: CaretIntent) {
@@ -232,12 +231,11 @@ export function createFocusedBlock({
   }
 
   function focusAfterStructuralEdit(id: string | null, intent?: CaretIntent): void {
-    finalizeFocused()
+    // 结构操作先交接焦点，记录历史后再统一通知和绘制，不发布中间状态。
+    if (active) finalizeBlock(active.block, false)
     unmount(true)
     session.focusedId = id
     caretIntent = intent ?? null
-    markDirty()
-    void render()
   }
 
   /** 保存时只更新绘制缓存，保留光标、选区和输入法组合。 */

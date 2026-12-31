@@ -265,9 +265,14 @@ export function bindAppEvents({ editor, files, chrome, outline, menus, insertIma
         // 插入会换掉当前聚焦块（focusBlock 销毁旧 CM）。CM 自己那条 Mod-z
         // 也是这么做的：等这记键盘事件走完再动手，否则被拆掉的 CM 会继续
         // 在已经不存在的 DOM 上跑。
-        const id = editor.getSession().focusedId
-        if (!id) break
-        window.setTimeout(() => editor.operations.insertParagraphAfter(id), 0)
+        const { focusedId, sessionId } = editor.getSession()
+        const view = editor.getCmView()
+        if (!focusedId || !view) break
+        window.setTimeout(() => {
+          // 重开文档可能复用块 id，延迟操作只能作用于原来的聚焦编辑器。
+          if (editor.getSession().sessionId !== sessionId || editor.getCmView() !== view) return
+          editor.operations.insertParagraphAfter(focusedId)
+        }, 0)
         break
       }
       case 'shortcuts':

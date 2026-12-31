@@ -12,20 +12,20 @@
  * 没有 redo 的项是刻意降级——它的撤销会把整条重做链断开（撤错了比没的撤更糟）。
  */
 
-export interface UndoEntry {
+export interface UndoEntry<Result = void> {
   /** 给用户看的回执，如「已恢复删除的块」。 */
   label: string
   /** 把这次操作退回去。执行前后由调用方负责重新渲染。 */
-  undo: () => void
+  undo: () => Result
   /** 把这次操作重放一遍（重做用）。执行前后由调用方负责重新渲染。 */
-  redo?: () => void
+  redo?: () => Result
 }
 
-export interface UndoStack {
+export interface UndoStack<Result = void> {
   /** 压入一次可撤销的操作。redo 是可选的重放闭包，能在撤销后原样再做一遍时给出。 */
-  push(label: string, undo: () => void, redo?: () => void): void
-  /** 弹出并执行最后一次操作，返回它的整条记录；栈空时返回 null。 */
-  undo(): UndoEntry | null
+  push(label: string, undo: () => Result, redo?: () => Result): void
+  /** 成功才出栈。栈空或操作返回 false 时返回 null。 */
+  undo(): UndoEntry<Result> | null
   /** 丢弃全部历史（换文档时用）。 */
   clear(): void
   /** 当前可撤销的次数。 */
@@ -38,9 +38,9 @@ export interface UndoStack {
  * 上限默认 20：够覆盖「一路改下来发现改错了」的深度，
  * 又不会在长会话里攥住已经没人记得的旧块不放。
  */
-export function createUndoStack(max = 20): UndoStack {
+export function createUndoStack<Result = void>(max = 20): UndoStack<Result> {
   const limit = Math.max(1, Math.floor(max))
-  const entries: UndoEntry[] = []
+  let entries: UndoEntry<Result>[] = []
   return {
     push(label, undo, redo) {
       // exactOptionalPropertyTypes：redo 缺席时整条字段不要挂上去
@@ -48,13 +48,16 @@ export function createUndoStack(max = 20): UndoStack {
       if (entries.length > limit) entries.shift()
     },
     undo() {
-      const entry = entries.pop()
+      const stack = entries
+      const entry = stack.pop()
       if (!entry) return null
-      entry.undo()
-      return entry
+      if (entry.undo() !== false) return entry
+      // CM 可能还要先撤回后续输入。保留这条记录供重试，但不能跨过 clear()。
+      if (stack === entries) stack.push(entry)
+      return null
     },
     clear() {
-      entries.length = 0
+      entries = []
     },
     size() {
       return entries.length

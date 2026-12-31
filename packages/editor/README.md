@@ -50,9 +50,12 @@ IR 视图：未聚焦块自绘预览 DOM，聚焦块挂裸 CodeMirror 6 编该�
 
 - `focusedBlock.ts` 负责块内 CodeMirror 的挂载、光标定位和释放。`session.focusedId` 表示待聚焦的目标。卸载时用实际挂载的块保存历史，避免拆段时把旧段的历史交给新段。保存文件沿用当前视图，保留选区和输入法组合状态。
 - `editorHistory.ts` 决定一次撤销或重做交给谁。失焦块的历史只在原文匹配时接回，切档时在旧承载卸载前结算快照，换文件时清空。每个 CM 销毁后，它排队的撤销和重做也随之失效。
-- `blockOperations.ts` 修改块表，向 `operationHistory.ts` 登记操作。结构操作依赖块对象，块表重建时必须丢弃。切档快照按整篇原文还原。两类操作共用一条重做栈，重放前先检查正文基线。
+- `blockOperations.ts` 为每个编辑器组装结构编辑、块内容修改和历史。调用方提交编辑意图，撤销闭包留在操作内部。
+- `blockStructure.ts` 负责插入、删除、拆段和合段。操作前排空尾部解析并复核会话，回放时按块对象定位，连同空白缝一起恢复。图片占位稍后会被真实地址替换，临时地址不进重做栈。
+- `blockContent.ts` 的 `editBlock` 处理任务、表格和图片修改，写回前核对块身份和发起时的原文。`setBlockRaw` 用于同步块内 CM 历史和图片占位结果，避免重复记账。
+- `operationHistory.ts` 先记录可撤销操作，再通知正文变更和绘制。块表重建时丢弃依赖旧块对象的历史，保留按整篇原文还原的切档快照。两者共用重做栈，重放前检查正文基线。
 
-执行 `bun test packages/editor/test/editorHistory.test.ts packages/editor/test/blockOperations.test.ts` 验证历史顺序和块操作。浏览器会话测试覆盖快速切段、中文组合输入时保存和跨文件延迟按键。
+执行 `bun test blockOperations operationHistory editorHistory undoStack` 验证历史顺序和块操作。浏览器会话测试覆盖拆段合段后的焦点和存盘字节、中文组合输入时保存、过期弹窗和跨文件延迟按键。
 
 ## 长文解析和块绘制
 

@@ -104,7 +104,8 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
   })
 
   const operations = createBlockOperations({
-    session, text: blockText,
+    session, text: blockText, blocksMounted,
+    invalidateBlock: id => focus.invalidate(id),
     markDirty,
     render: () => render(),
     focusBlock: (id, intent) => focus.focusBlock(id, intent),
@@ -112,7 +113,7 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     focusAfterStructuralEdit: (id, intent) => focus.focusAfterStructuralEdit(id, intent),
     insertImageMarkdownAtCaret,
     onUndo: (label) => showToast(label),
-    // 拆块 / 插图会往块表里塞 end 为 0 的新块。解析没完时先排空，避免把占位块的尾巴算成整篇。
+    // 在改变块表结构之前结算尾部占位，避免后续解析覆盖新插入的块。
     beforeStructuralEdit: parsing.flush,
     // 切档撤销的落点：把整篇换成给定正文。当前在哪一档就走哪一档的承载。
     replaceWholeDocument: raw => surface().restoreWhole(raw),
@@ -132,16 +133,16 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
 
   const focus = createFocusedBlock({
     session, renderer, operations, history, blocksMounted,
-    markDirty, render,
+    render,
     syncBlockText(block, raw) {
       blockText.syncInput(block, raw)
       // 当前输入已经在 CM 内显示，预览设置变化时无需重挂。
       renderer.remember(block)
       markDirty(block.kind)
     },
-    finalizeBlock(block) {
+    finalizeBlock(block, refresh) {
       blockText.finalize(block)
-      refreshDirty()
+      if (refresh) refreshDirty()
     },
   })
 

@@ -18,7 +18,7 @@ function makeSession(text: string): DocumentSession {
   return session
 }
 
-function makeOps(session: DocumentSession) {
+function makeOps(session: DocumentSession, overrides: Partial<Parameters<typeof createBlockOperations>[0]> = {}) {
   const focusCalls: { id: string | null; intent: CaretIntent | undefined }[] = []
   const ops = createBlockOperations({
     session, text: createBlockText(session),
@@ -37,6 +37,7 @@ function makeOps(session: DocumentSession) {
     insertImageMarkdownAtCaret: () => {},
     onUndo: () => {},
     wholeText: () => serialize(session.blocks),
+    ...overrides,
   })
   return { ops, focusCalls }
 }
@@ -316,7 +317,7 @@ describe('mergeBlock', () => {
     const gap = s.blocks[1]!
     const para = s.blocks[2]!
     expect(ops.mergeBlock(para, fakeView('', 0, true))).toBe(false)
-    expect(focusCalls).toHaveLength(0)
+    expect(focusCalls).toEqual([{ id: para.id, intent: undefined }])
     expect(s.originals.has(para.id)).toBe(true)
     expect(ops.mergeBlock(para, fakeView(''))).toBe(true)
     expect(s.originals.has(para.id)).toBe(false)
@@ -339,9 +340,10 @@ describe('mergeBlock', () => {
     // 空段被吃掉、后插的那条缝留在原地，凭空多一行。顺序修正后，Backspace
     // 撤掉的正是刚才那一次插入，一个字节都不多。
     expect(serialize(s.blocks)).toBe('甲\n')
-    expect(focusCalls.length).toBe(1)
-    expect(focusCalls[0]!.id).toBe(prev.id)
-    expect(focusCalls[0]!.intent).toEqual({ mode: 'end' })
+    expect(focusCalls).toEqual([
+      { id: emptyPara.id, intent: undefined },
+      { id: prev.id, intent: { mode: 'end' } },
+    ])
     expect(s.structuralDirty).toBe(true)
   })
 
@@ -356,33 +358,160 @@ describe('mergeBlock', () => {
   })
 })
 
-describe('撤销栈清理', () => {
-  /** 带上 replaceWholeDocument / wholeText 的 ops：切档快照与重做基线要靠它们。 */
-  function makeOpsWithMode(session: DocumentSession) {
-    const restored: string[] = []
-    // wholeText 可由用例中途改写：撤销之后正文又变了 → 重做栈必须作废
-    let text = serialize(session.blocks)
-    const ops = createBlockOperations({
-      session, text: createBlockText(session),
-      markDirty: () => {
-        session.dirty = sessionIsDirty(session.blocks, session.structuralDirty)
-      },
-      render: () => Promise.resolve(),
-      focusBlock: (id) => {
-        session.focusedId = id
-      },
-      forgetBlockViews: () => {},
-      focusAfterStructuralEdit: (id) => {
-        session.focusedId = id
-      },
-      insertImageMarkdownAtCaret: () => {},
-      onUndo: () => {},
-      replaceWholeDocument: (raw) => restored.push(raw),
-      wholeText: () => text,
-    })
-    return { ops, restored, setText: (t: string) => { text = t } }
-  }
+describe('结构操作的边界', () => {
+  test('首段为空时合到下一段开头，撤销恢复前导空白和原段落', () => {
+    const s = makeSession('甲\n\n乙')
+    const { ops, focusCalls } = makeOps(s)
+    const first = s.blocks[0]!
+    const last = s.blocks[2]!
+    ops.setBlockRaw(first, '')
+    expect(ops.mergeBlock(first, fakeView(''))).toBe(true)
+    expect(serialize(s.blocks)).toBe('乙')
+    expect(ops.undoBlockOp()).toBe(true)
+    expect(serialize(s.blocks)).toBe('\n\n乙')
+    expect(focusCalls).toEqual([
+      { id: last.id, intent: { mode: 'start' } },
+      { id: first.id, intent: { mode: 'start' } },
+    ])
+  })
 
+  test('中间和末尾插图均保留相邻正文的分隔，回写后不重放临时地址', () => {
+    const s = makeSession('甲\n\n乙')
+    const { ops } = makeOps(s)
+    ops.insertAfterBlock(s.blocks[0]!.id, '![](pending)')
+    expect(serialize(s.blocks)).toBe('甲\n\n![](pending)\n\n乙')
+    ops.setBlockRaw(s.blocks[2]!, '![](a.png)')
+    ops.appendImageParagraph('![](b.png)')
+    expect(serialize(s.blocks)).toBe('甲\n\n![](a.png)\n\n乙\n\n![](b.png)')
+    expect(ops.undoBlockOp()).toBe(false)
+    expect(ops.redoFallback()).toBe(false)
+  })
+
+  test('退出列表后撤销恢复空项和原缝，重做仍落到新段落', () => {
+    const s = makeSession('- 甲\n\n乙')
+    const { ops, focusCalls } = makeOps(s)
+    const list = s.blocks[0]!
+    ops.setBlockRaw(list, '- 甲\n- ')
+    const before = serialize(s.blocks)
+    expect(ops.splitBlock(list, fakeView(list.raw))).toBe(true)
+    const inserted = s.focusedId
+    expect(serialize(s.blocks)).toBe('- 甲\n\n\n\n乙')
+    expect(ops.undoBlockOp()).toBe(true)
+    expect(serialize(s.blocks)).toBe(before)
+    expect(s.originals.has(inserted!)).toBe(false)
+    expect(ops.redoFallback()).toBe(true)
+    expect(s.originals.get(inserted!)).toBe('')
+    expect(focusCalls).toEqual([
+      { id: inserted, intent: undefined },
+      { id: list.id, intent: { mode: 'end' } },
+      { id: inserted, intent: undefined },
+    ])
+  })
+
+  test('合段保留非空 unknown，撤销接回原块对象和空白缝', () => {
+    const s = makeSession('原文\n\n乙')
+    const { ops } = makeOps(s)
+    const [first, gap, last] = s.blocks
+    first!.kind = 'unknown'
+    ops.setBlockRaw(last!, '')
+    expect(ops.mergeBlock(last!, fakeView(''))).toBe(true)
+    expect(serialize(s.blocks)).toBe('原文')
+    expect(s.focusedId).toBe(first!.id)
+    expect(ops.undoBlockOp()).toBe(true)
+    expect(s.blocks[1]).toBe(gap!)
+    expect(s.blocks[2]).toBe(last!)
+    expect(serialize(s.blocks)).toBe('原文\n\n')
+    expect(ops.redoFallback()).toBe(true)
+    expect(serialize(s.blocks)).toBe('原文')
+  })
+
+  test('排空解析时换文档，即使锚点 id 复用也不再插段', () => {
+    const s = makeSession('旧')
+    const id = s.blocks[0]!.id
+    const { ops } = makeOps(s, {
+      beforeStructuralEdit() {
+        s.sessionId++
+        s.blocks = makeSession('新').blocks
+        s.blocks[0]!.id = id
+      },
+    })
+    ops.insertParagraphBefore(id)
+    expect(serialize(s.blocks)).toBe('新')
+    expect(ops.undoBlockOp()).toBe(false)
+  })
+
+  test('整篇承载期间不改隐藏块表，图片插入转交当前光标', () => {
+    const s = makeSession(DOC)
+    const images: string[] = []
+    const { ops } = makeOps(s, {
+      blocksMounted: () => false,
+      insertImageMarkdownAtCaret: md => images.push(md),
+    })
+    const first = s.blocks[0]!
+    ops.deleteBlock(first.id)
+    ops.setBlockRaw(first, '旧回调')
+    ops.insertAfterBlock(first.id, '![](a.png)')
+    expect(serialize(s.blocks)).toBe(DOC)
+    expect(images).toEqual(['![](a.png)'])
+    expect(ops.undoBlockOp()).toBe(false)
+  })
+})
+
+describe('块内容修改的边界', () => {
+  test('相同 id 的旧块和过期原文不能覆盖新内容或触发通知', () => {
+    const s = makeSession('- [ ] 任务')
+    const { ops } = makeOps(s)
+    const block = s.blocks[0]!
+    const stale = { ...block }
+    ops.toggleTaskItem(stale, 0, true)
+    ops.setBlockRaw(stale, '新')
+    expect(stale.raw).toBe(block.raw)
+    expect(ops.editBlock(block, '旧', '新', '修改')).toBe(false)
+    expect(block.raw).toBe('- [ ] 任务')
+    expect(s.dirty).toBe(false)
+    expect(ops.undoBlockOp()).toBe(false)
+  })
+
+  test('已勾选的大写 X 和相同原文均不产生历史，也不冲掉重做', () => {
+    const s = makeSession('- [X] 任务')
+    const { ops } = makeOps(s)
+    const block = s.blocks[0]!
+    ops.toggleTaskItem(block, 0, false)
+    expect(ops.undoBlockOp()).toBe(true)
+    ops.toggleTaskItem(block, 0, true)
+    expect(ops.editBlock(block, block.raw, block.raw, '修改')).toBe(true)
+    expect(block.raw).toBe('- [X] 任务')
+    expect(s.dirty).toBe(false)
+    expect(ops.redoFallback()).toBe(true)
+    expect(block.raw).toBe('- [ ] 任务')
+  })
+
+  test('撤销整块修改不能覆盖后续输入，输入撤回后仍能撤销块操作', () => {
+    const s = makeSession('甲')
+    const { ops } = makeOps(s)
+    const block = s.blocks[0]!
+    ops.editBlock(block, '甲', '乙', '修改')
+    ops.setBlockRaw(block, '乙丙')
+    expect(ops.undoBlockOp()).toBe(false)
+    expect(block.raw).toBe('乙丙')
+    expect(ops.redoFallback()).toBe(false)
+    ops.setBlockRaw(block, '乙')
+    expect(ops.undoBlockOp()).toBe(true)
+    expect(block.raw).toBe('甲')
+  })
+})
+
+function makeOpsWithMode(session: DocumentSession) {
+  const restored: string[] = []
+  let text = serialize(session.blocks)
+  const { ops } = makeOps(session, {
+    replaceWholeDocument: raw => restored.push(raw),
+    wholeText: () => text,
+  })
+  return { ops, restored, setText: (t: string) => { text = t } }
+}
+
+describe('撤销栈清理', () => {
   test('clearUndo：两条栈全清（换文档后旧文件的历史绝不能漏进新文档）', () => {
     const s = makeSession(DOC)
     const { ops, restored } = makeOpsWithMode(s)
@@ -428,31 +557,6 @@ describe('撤销栈清理', () => {
 })
 
 describe('重做 redoFallback', () => {
-  /** 带上 replaceWholeDocument / wholeText 的 ops，与「撤销栈清理」同一个工厂形状。 */
-  function makeOpsWithMode(session: DocumentSession) {
-    const restored: string[] = []
-    let text = serialize(session.blocks)
-    const ops = createBlockOperations({
-      session, text: createBlockText(session),
-      markDirty: () => {
-        session.dirty = sessionIsDirty(session.blocks, session.structuralDirty)
-      },
-      render: () => Promise.resolve(),
-      focusBlock: (id) => {
-        session.focusedId = id
-      },
-      forgetBlockViews: () => {},
-      focusAfterStructuralEdit: (id) => {
-        session.focusedId = id
-      },
-      insertImageMarkdownAtCaret: () => {},
-      onUndo: () => {},
-      replaceWholeDocument: (raw) => restored.push(raw),
-      wholeText: () => text,
-    })
-    return { ops, restored, setText: (t: string) => { text = t } }
-  }
-
   test('勾选任务：撤销 → 重做往返，redo 之后 ⌘Z 又能撤', () => {
     const s = makeSession(DOC)
     const { ops } = makeOps(s)

@@ -40,6 +40,19 @@ describe('createUndoStack', () => {
     expect(order).toEqual([])
   })
 
+  test('撤销被拒绝时可重试，期间清栈则不能放回旧记录', () => {
+    const stack = createUndoStack<boolean>()
+    let attempts = 0
+    stack.push('修改', () => {
+      if (++attempts === 2) stack.clear()
+      return false
+    })
+    expect(stack.undo()).toBeNull()
+    expect(stack.size()).toBe(1)
+    expect(stack.undo()).toBeNull()
+    expect(stack.size()).toBe(0)
+  })
+
   test('非法上限退回 1，不会退化成无界栈', () => {
     const zero = createUndoStack(0)
     zero.push('a', () => {})

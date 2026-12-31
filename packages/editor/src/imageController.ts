@@ -46,8 +46,8 @@ export type ImageInsertRef = { type: 'caret' } | { type: 'afterBlock'; blockId: 
 export function createImageController({ editor }: {
   editor: Pick<
     DocumentEditor,
-    | 'getSession' | 'getViewMode' | 'focusBlock' | 'render' | 'operations'
-    | 'insertImageMarkdownAtCaret' | 'replaceInDocument' | 'isSourceMode'
+    | 'getSession' | 'getViewMode' | 'focusBlock' | 'operations'
+    | 'insertImageMarkdownAtCaret' | 'replaceInDocument'
   >
 }) {
   /** 图片上的菜单。 */
@@ -101,16 +101,9 @@ export function createImageController({ editor }: {
     return { url: null, error: res?.error ?? 'unknown' }
   }
 
-  /**
-   * 异步图片操作落地前的存活检查。
-   *
-   * 上传命令 / 文件选择 / alt 输入框都可能要数秒，期间用户可能切到源码档
-   * （块表藏起来，写回会被离开时的重解析吞掉），或打开 / 重载了文档
-   * （块对象已经脱离会话）。这时既不能改 raw，更不能往撤销栈里推一条
-   * 指着旧文档的项——宁可这一步丢掉，也不能写错文档。
-   */
-  function blockStillLive(block: BlockView): boolean {
-    if (editor.getSession().blocks.includes(block) && !editor.isSourceMode()) return true
+  /** 以发起时的整块原文定位图片，避免等待期间换文档或图片重排后改错地址。 */
+  function applyImageEdit(block: BlockView, before: string, next: string, label: string): boolean {
+    if (editor.operations.editBlock(block, before, next, label)) return true
     showToast(t('imageDocChanged'))
     return false
   }
@@ -118,73 +111,51 @@ export function createImageController({ editor }: {
   /** 手动上传：把这张图的本地文件传上去，用返回的 URL 替换它的地址。
    *  这是「不自动上传也能上传」的那条路——与设置里的自动上传开关无关。 */
   async function uploadImageAt(block: BlockView, index: number, absPath: string): Promise<void> {
+    const before = block.raw
     const { url, error } = await tryUpload(absPath)
     if (!url) {
       showToast(t('imageUploadFailed', { error: error ?? 'unknown' }))
       return
     }
-    const next = replaceImageUrl(block.raw, index, url)
+    const next = replaceImageUrl(before, index, url)
     if (next == null) {
       showToast(t('imageFailed'))
       return
     }
-    if (!blockStillLive(block)) return
-    const before = block.raw
-    editor.operations.setBlockRaw(block, next)
-    // 换 src 不经过 CM，得自己进撤销链（同任务勾选/表格写回）
-    editor.operations.pushUndo(
-      t('imageUndoUpload'),
-      () => editor.operations.setBlockRaw(block, before),
-      () => editor.operations.setBlockRaw(block, next),
-    )
-    void editor.render()
+    if (!applyImageEdit(block, before, next, t('imageUndoUpload'))) return
     showToast(t('imageUploaded'))
   }
 
   /** 编辑图片描述（alt）：小输入框确认后只改 `![…]` 那一段，URL 不动。 */
   async function editImageAlt(block: BlockView, index: number): Promise<void> {
-    const img = listImages(block.raw)[index]
+    const before = block.raw
+    const img = listImages(before)[index]
     if (!img) return
     const next = await showPrompt({ title: t('imageEditAlt'), value: img.alt })
     if (next === null || next === img.alt) return
-    const md = replaceImageAlt(block.raw, index, next)
+    const md = replaceImageAlt(before, index, next)
     if (md == null) {
       showToast(t('imageFailed'))
       return
     }
-    if (!blockStillLive(block)) return
-    const before = block.raw
-    editor.operations.setBlockRaw(block, md)
-    editor.operations.pushUndo(
-      t('imageUndoAlt'),
-      () => editor.operations.setBlockRaw(block, before),
-      () => editor.operations.setBlockRaw(block, md),
-    )
-    void editor.render()
+    applyImageEdit(block, before, md, t('imageUndoAlt'))
   }
 
   /** 替换图片文件：选新图 → 走同一条落盘链路 → 只换 URL 段，alt 保留。 */
   function replaceImageFile(block: BlockView, index: number): void {
+    const before = block.raw
     void pickImageFiles(false).then(async (files) => {
       const file = files[0]
       if (!file) return
       try {
         const src = await persistImageBytes(file.name, file)
         if (!src) return
-        const md = replaceImageUrl(block.raw, index, src)
+        const md = replaceImageUrl(before, index, src)
         if (md == null) {
           showToast(t('imageFailed'))
           return
         }
-        if (!blockStillLive(block)) return
-        const before = block.raw
-        editor.operations.setBlockRaw(block, md)
-        editor.operations.pushUndo(
-          t('imageUndoReplace'),
-          () => editor.operations.setBlockRaw(block, before),
-          () => editor.operations.setBlockRaw(block, md),
-        )
-        void editor.render()
+        if (!applyImageEdit(block, before, md, t('imageUndoReplace'))) return
         showToast(t('imageReplaced'))
       } catch (err) {
         showToast(`${t('imageFailed')}：${String(err)}`)

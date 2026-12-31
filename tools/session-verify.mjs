@@ -461,6 +461,185 @@ await verify('方向键跨块的延迟聚焦不能落进复用同一块 id 的�
   assert.deepEqual(result, [true, 'cc', true, 'dd', 0, true])
 })
 
+await verify('任务勾选、撤销和重做各发布一次完整正文，重复勾选不产生历史', async page => {
+  const result = await page.evaluate(() => {
+    const { editor, files } = window.__it
+    files.loadSession('/review/task.md', '- [ ] one')
+    const list = editor.getSession().blocks[0]
+    const events = []
+    editor.file.onContentChange(() => events.push([editor.file.state().revision, editor.file.captureDraft()]))
+    editor.operations.toggleTaskItem(list, 0, true)
+    editor.operations.toggleTaskItem(list, 0, true)
+    return [editor.undo(), editor.redo(), events]
+  })
+  assert.deepEqual(result, [true, true, [[1, '- [x] one'], [2, '- [ ] one'], [3, '- [x] one']]])
+})
+
+await verify('任务勾选通知中重开文档，旧撤销不能进入新会话', async page => {
+  const result = await page.evaluate(() => {
+    const { editor, files } = window.__it
+    const path = '/review/same.md'
+    files.loadSession(path, '- [ ] a')
+    const stop = editor.file.onContentChange(() => {
+      stop()
+      files.loadSession(path, '- [ ] b')
+    })
+    editor.operations.toggleTaskItem(editor.getSession().blocks[0], 0, true)
+    return [editor.undo(), editor.redo(), editor.allRawText(), editor.file.state().revision]
+  })
+  assert.deepEqual(result, [false, false, '- [ ] b', 0])
+})
+
+await verify('表格弹窗返回时重开同路径，不能改写、聚焦或污染新文档历史', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files, setMode } = window.__it
+    await setMode('edit')
+    const path = '/review/table.md'
+    files.loadSession(path, '| A | B |\n|---|---|\n| 1 | 2 |')
+    editor.operations.openTableForBlock(editor.getSession().blocks[0])
+    const card = document.querySelector('.table-editor-card')
+    const field = card.querySelector('textarea')
+    field.value = 'stale'
+    field.dispatchEvent(new Event('input'))
+    files.loadSession(path, 'new')
+    card.querySelector('.modal-header .btn-ghost').click()
+    await editor.render()
+    return [editor.file.state().revision, editor.getSession().focusedId, editor.undo(), editor.allRawText()]
+  })
+  assert.deepEqual(result, [0, null, false, 'new'])
+})
+
+await verify('拆段和合段都可撤销重做，焦点、磁盘字节和脏状态同步恢复', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files, setMode, saveCalls } = window.__it
+    files.loadSession('/review/split.md', '\uFEFF甲\r\n\r\n乙')
+    await setMode('edit')
+    await editor.render()
+    const first = editor.getSession().blocks[0]
+    editor.focusBlock(first.id, { mode: 'end' })
+    const events = []
+    editor.file.onContentChange(() => events.push(editor.file.state().revision))
+    const states = []
+    const record = async ok => {
+      await editor.render()
+      const view = editor.getCmView()
+      states.push([ok, editor.file.captureDraft(), editor.file.state().dirty,
+        view?.state.doc.toString(), view?.state.selection.main.head])
+    }
+    await record(editor.operations.splitBlock(first, editor.getCmView()))
+    await record(editor.undo())
+    await record(editor.redo())
+    await files.persistToDisk()
+    const empty = editor.getSession().blocks.find(b => b.id === editor.getSession().focusedId)
+    await record(editor.operations.mergeBlock(empty, editor.getCmView()))
+    await record(editor.undo())
+    await record(editor.redo())
+    await files.persistToDisk()
+    return [states, saveCalls.map(c => c.text), events]
+  })
+  const before = '\uFEFF甲\r\n\r\n乙'
+  const after = '\uFEFF甲\r\n\r\n\r\n\r\n乙'
+  assert.deepEqual(result, [[
+    [true, after, true, '', 0], [true, before, false, '甲', 1], [true, after, true, '', 0],
+    [true, before, true, '甲', 1], [true, after, false, '', 0], [true, before, true, '甲', 1],
+  ], [after, before], [1, 2, 3, 3, 4, 5, 6, 6]])
+})
+
+await verify('空文件首段退格仍保留可输入的编辑器', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files } = window.__it
+    files.loadSession('/review/empty.md', '')
+    await editor.render()
+    const first = editor.getSession().blocks[0]
+    editor.focusBlock(first.id)
+    const view = editor.getCmView()
+    const merged = editor.operations.mergeBlock(first, view)
+    await editor.render()
+    return [merged, editor.getCmView() === view, editor.file.state().revision, editor.getSession().blocks.length]
+  })
+  assert.deepEqual(result, [false, true, 0, 1])
+})
+
+await verify('表格编辑完成后每步只通知一次，撤销恢复原有空格和行尾', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files } = window.__it
+    const raw = '| A | B |\r\n|---|---|\r\n| 1 | 2 |\r\n'
+    files.loadSession('/review/table.md', raw)
+    const snapshots = []
+    editor.file.onContentChange(() => snapshots.push(editor.file.captureDraft()))
+    editor.operations.openTableForBlock(editor.getSession().blocks[0])
+    const card = document.querySelector('.table-editor-card')
+    const field = card.querySelector('textarea')
+    field.value = 'edited'
+    field.dispatchEvent(new Event('input'))
+    card.querySelector('.modal-header .btn-primary').click()
+    const changed = editor.file.captureDraft()
+    const undo = editor.undo()
+    const clean = !editor.file.state().dirty
+    const redo = editor.redo()
+    return [changed.includes('edited'), undo, clean, redo, snapshots.length,
+      snapshots[0] === changed, snapshots[1] === raw, snapshots[2] === changed]
+  })
+  assert.deepEqual(result, [true, true, true, true, 3, true, true, true])
+})
+
+for (const stale of [false, true]) {
+  await verify(stale ? '编辑描述期间替换图片，旧对话框不能修改新图片' : '图片描述修改可撤销重做，每步只通知一次', async page => {
+    const result = await page.evaluate(async stale => {
+      const { editor, files, setMode, contentEl } = window.__it
+      const { createImageController } = await import('/src/imageController.ts')
+      const { t } = await import('/src/i18n.ts')
+      files.loadSession('/review/img.md', '![old](a.png)')
+      await setMode('edit')
+      await editor.render()
+      const events = []
+      editor.file.onContentChange(() => events.push(editor.file.captureDraft()))
+      const images = createImageController({ editor })
+      const block = contentEl.querySelector('.block')
+      const img = block.querySelector('img') ?? block.appendChild(document.createElement('img'))
+      images.imageMenuItems(img).find(item => item.label === t('imageEditAlt')).run()
+      document.querySelector('.dialog-input').value = 'new'
+      if (stale) editor.replaceInDocument('a.png', 'b.png')
+      document.querySelector('.dialog-card .btn-primary').click()
+      await Promise.resolve()
+      return [editor.undo(), editor.redo(), events]
+    }, stale)
+    if (stale) assert.deepEqual(result, [false, false, ['![old](b.png)']])
+    else assert.deepEqual(result, [true, true, ['![new](a.png)', '![old](a.png)', '![new](a.png)']])
+  })
+}
+
+await verify('延迟插段快捷键不能落到复用同一块 id 的新文档', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files, setMode, contentEl } = window.__it
+    const { bindAppEvents } = await import('/src/appBindings.ts')
+    const button = () => document.createElement('button')
+    const elements = { contentEl, openBtn: button(), saveBtn: button(),
+      settingsBtn: button(), appearanceBtn: button(), outlineBtn: button() }
+    bindAppEvents({ editor, files, chrome: { elements, setStatusActions() {} } })
+    await setMode('edit')
+    const open = async raw => {
+      files.loadSession('/review/same.md', raw)
+      await editor.render()
+      editor.focusBlock(editor.getSession().blocks[0].id)
+    }
+    const insert = () => {
+      const key = new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, shiftKey: true, cancelable: true })
+      window.dispatchEvent(key)
+      return key.defaultPrevented
+    }
+    await open('one')
+    const first = insert()
+    await open('two')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const before = editor.allRawText()
+    const second = insert()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    return [first, before, second, editor.allRawText(), editor.file.state().revision]
+  })
+  assert.deepEqual(result, [true, 'two', true, 'two\n\n', 1])
+})
+
 await verify('拆段再合并后，原段落仍保留输入历史和光标', async page => {
   const result = await page.evaluate(async () => {
     const { editor, files, setMode } = window.__it
