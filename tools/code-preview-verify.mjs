@@ -80,6 +80,10 @@ await check('折行在存储不可写时仍同步，复制只在写入成功后�
 })
 
 await check('图卡切档复用 SVG，注销导出菜单，原位导出完整 SVG 文件', async page => {
+  await page.evaluate(async () => {
+    const { getSettings, setSettings } = await import('/src/settings.ts')
+    setSettings({ ...getSettings(), mermaidConfig: '{"themeVariables":{"fontFamily":"monospace"}}' }, false)
+  })
   await page.evaluate(mountControllers)
   await page.evaluate(() => {
     const { files, contentEl } = window.__it
@@ -111,6 +115,10 @@ await check('图卡切档复用 SVG，注销导出菜单，原位导出完整 SV
   assert.match(text, /lector-export-font/)
   assert.doesNotMatch(text, /<foreignObject\b/i)
   await download.delete()
+  // 独立 SVG 里的样式有可能覆盖 Mermaid 用来测字的字体，只搜字符串发现不了。
+  await page.goto('data:image/svg+xml;base64,' + Buffer.from(text).toString('base64'))
+  const font = await page.locator('svg text').first().evaluate(el => getComputedStyle(el).fontFamily)
+  assert.match(font, /^monospace, .*PingFang SC/)
 })
 
 await check('栏宽防抖以实际绘制宽度为准，暂停后旧计时器和观察回调失效', async page => {
@@ -299,6 +307,103 @@ await check('实时预览改源码时撤掉旧菜单，语法错误保留上次�
     panel.el.querySelector('.mermaid-export').click()
   })
   assert.equal(await page.locator('.context-menu, .mermaid-live-body.rendering').count(), 0)
+})
+
+await check('排队时锁定主题与排版，重复预览共用绘制，导出不污染预览缓存', async page => {
+  const result = await page.evaluate(async () => {
+    const { renderMermaidSvg, renderMermaidExportSvg } = await import('/src/mermaid.ts')
+    const source = 'flowchart LR\n A --> B'
+    const unrelated = document.createElement('div')
+    const prose = document.createElement('div')
+    unrelated.className = prose.className = 'reading-prose'
+    unrelated.style.fontSize = '11px'
+    prose.style.cssText = 'width:513px;font:18px/29px monospace;letter-spacing:1px'
+    document.body.append(unrelated, prose)
+    const hosts = []
+    const append = document.body.appendChild
+    document.body.appendChild = function (node) {
+      const el = append.call(this, node)
+      if (el.classList?.contains('mermaid-render-host')) {
+        const css = getComputedStyle(el)
+        hosts.push([el.offsetWidth, css.fontSize, css.fontFamily, css.lineHeight, css.letterSpacing])
+      }
+      return el
+    }
+    const preview = width => renderMermaidSvg(source, 'light', undefined, width, prose)
+    const color = value => document.documentElement.style.setProperty('--muted-foreground', value)
+    color('1 22 33')
+    const first = preview()
+    const duplicate = preview()
+    const exported = renderMermaidExportSvg(source, 'light', 640, prose)
+    color('44 55 66')
+    prose.style.fontSize = '23px'
+    const changed = preview()
+    const [a, b, file, c] = await Promise.all([first, duplicate, exported, changed])
+    color('1 22 33')
+    prose.style.fontSize = '18px'
+    const cached = await preview()
+    prose.style.letterSpacing = '2px'
+    const spaced = await preview()
+    await preview(700)
+    return {
+      hosts, same: a === b && a === cached, redrawn: spaced !== a,
+      previewLabels: [a, c].every(svg => svg.includes('<foreignObject')),
+      plain: !file.includes('<foreignObject'),
+      colors: [a, file, c].map(svg => svg.match(/rgb\(\s*\d+[, ]+\d+[, ]+\d+\)/g)
+        ?.map(value => value.match(/\d+/g).join(' ')).find(value => ['1 22 33', '44 55 66'].includes(value))),
+      leaked: document.querySelectorAll('.mermaid-render-host').length,
+    }
+  })
+  assert.deepEqual(result, {
+    hosts: [
+      [513, '18px', 'monospace', '29px', '1px'],
+      [640, '18px', 'monospace', '29px', '1px'],
+      [513, '23px', 'monospace', '29px', '1px'],
+      [513, '18px', 'monospace', '29px', '2px'],
+      [700, '18px', 'monospace', '29px', '2px'],
+    ],
+    same: true, redrawn: true, previewLabels: true, plain: true,
+    colors: ['1 22 33', '1 22 33', '44 55 66'], leaked: 0,
+  })
+})
+
+await check('导出语法错误释放测量容器，后续同主题预览恢复 HTML 标签', async page => {
+  const result = await page.evaluate(async () => {
+    const { renderMermaidSvg, renderMermaidExportSvg } = await import('/src/mermaid.ts')
+    const a = renderMermaidSvg('flowchart LR\n A --> B', 'light')
+    const failed = renderMermaidExportSvg('invalid diagram', 'light')
+    const b = renderMermaidSvg('flowchart LR\n C --> D', 'light')
+    const results = await Promise.allSettled([a, failed, b])
+    return {
+      states: results.map(r => r.status),
+      labels: results.filter(r => r.status === 'fulfilled').map(r => r.value.includes('<foreignObject')),
+      leaked: document.querySelectorAll('.mermaid-render-host').length,
+    }
+  })
+  assert.deepEqual(result, { states: ['fulfilled', 'rejected', 'fulfilled'], labels: [true, true], leaked: 0 })
+})
+
+await check('实时预览首帧按挂载后的实际栏宽测量，挂载前销毁不会绘制', async page => {
+  const sizes = await page.evaluate(async () => {
+    const { createMermaidLivePanel } = await import('/src/mermaidLive.ts')
+    const hosts = []
+    const append = document.body.appendChild
+    document.body.appendChild = function (node) {
+      const el = append.call(this, node)
+      if (el.classList?.contains('mermaid-render-host')) hosts.push(el.offsetWidth)
+      return el
+    }
+    const removed = createMermaidLivePanel('graph LR\n  A --> B', () => {})
+    removed.destroy()
+    const panel = createMermaidLivePanel('graph LR\n  X --> Y', () => {})
+    panel.el.style.width = '382px'
+    document.body.append(panel.el)
+    const body = panel.el.querySelector('.mermaid-live-body')
+    window.__sizes = hosts
+    return [body.clientWidth]
+  })
+  await page.waitForSelector('.mermaid-live-body svg')
+  assert.deepEqual(await page.evaluate(() => window.__sizes), sizes)
 })
 
 await browser.close()

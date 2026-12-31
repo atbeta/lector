@@ -13,7 +13,8 @@
 //      （stripForeignObjects）。
 
 import { saveBinaryFile, writeClipboardImage } from '@lector/shell-web'
-import { mermaidExportFontStack, renderMermaidExportSvg } from './mermaid.ts'
+import { renderMermaidExportSvg } from './mermaid.ts'
+import { currentMermaidMode, mermaidExportFontStack } from './mermaidTheme.ts'
 
 export const MAX_EXPORT_EDGE = 8192
 
@@ -83,7 +84,9 @@ export function prepareExportSvg(svg: string): string {
   }
   if (out.includes('lector-export-font')) return out
   const font = mermaidExportFontStack('Inter, ui-sans-serif, system-ui')
-  const style = `<style data-lector="export-font">/* lector-export-font */ text,tspan,span,p,div{font-family:${font} !important}</style>`
+  // 根节点上 Mermaid 的 #id 规则带着测量时的字体栈。这里只给缺省值，避免导出后换字体裁字。
+  const style = `<style data-lector="export-font">/* lector-export-font */ svg{font-family:${font}}` +
+    'text,tspan,span,p,div{font-family:inherit !important}</style>'
   return out.replace(/<svg\b[^>]*>/, (open) => `${open}${style}`)
 }
 
@@ -163,14 +166,14 @@ export async function exportMermaidDiagram(
   code: string,
   columnWidth?: number,
   current: () => boolean = () => true,
+  container?: HTMLElement,
 ): Promise<'copied' | 'saved' | 'cancelled'> {
   if (!current()) return 'cancelled'
   const source = code.trim()
   if (!source) throw new Error('empty diagram')
-  const theme: 'light' | 'dark' =
-    document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light'
+  const theme = currentMermaidMode()
   const background = kind === 'jpeg' ? paperColor() : ''
-  const svg = await renderMermaidExportSvg(source, theme, columnWidth)
+  const svg = await renderMermaidExportSvg(source, theme, columnWidth, container)
   // 渲染、栅格化期间原图可能已被替换。交给系统之前最后复核一次。
   if (!current()) return 'cancelled'
   if (kind === 'svg') {

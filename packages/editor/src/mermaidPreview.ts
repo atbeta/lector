@@ -1,6 +1,7 @@
 import { t } from './i18n.ts'
 import { showSvgInLightbox } from './lightbox.ts'
 import { renderMermaidSvg } from './mermaid.ts'
+import { currentMermaidMode } from './mermaidTheme.ts'
 import { createMermaidExportButton } from './mermaidExportMenu.ts'
 import type { MermaidTasks } from './mermaidTasks.ts'
 import { observeMermaidWidth } from './mermaidWidth.ts'
@@ -39,8 +40,8 @@ export function createMermaidPreview(
   }
 
   const resize = observeMermaidWidth(diagram, width => {
-    const theme = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
-    void tasks.render(diagram, () => renderMermaidSvg(source, theme, undefined, width), show, fail)
+    const theme = currentMermaidMode()
+    void tasks.render(diagram, () => renderMermaidSvg(source, theme, undefined, width, diagram), show, fail)
   })
   const exporter = createMermaidExportButton(() => source, resize.width)
 

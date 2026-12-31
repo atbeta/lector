@@ -3,7 +3,8 @@
 // 这两步是纯函数，单独钉住：它们决定「用户写的那份 JSON 到底怎么进 mermaid」，
 // 而配置错了在界面上只表现为「图没变」或「图变回默认色」——不测就只能靠肉眼。
 import { describe, expect, test } from 'bun:test'
-import { mergeMermaidConfig, nextUserConfig, parseMermaidConfig } from '../src/mermaid.ts'
+import { mergeMermaidConfig, nextUserConfig, parseMermaidConfig } from '../src/mermaidConfig.ts'
+import { buildMermaidTheme } from '../src/mermaidTheme.ts'
 
 describe('parseMermaidConfig', () => {
   test('空配置是合法的「没有配置」，不是错误', () => {
@@ -125,5 +126,37 @@ describe('nextUserConfig（哪种输入该生效）', () => {
     const bad = nextUserConfig('{"a": ', empty)
     expect(bad).toEqual(empty)
     expect(nextUserConfig('', bad).signature).toBe('')
+  })
+})
+
+describe('Mermaid 主题快照', () => {
+  test('内置主题保留字体、让出调色板，显式变量仍逐层覆盖', () => {
+    const forest = buildMermaidTheme('light', 'preview', { theme: 'forest' })
+    expect(forest.config.theme).toBe('forest')
+    expect(forest.config.themeVariables).toEqual({ fontFamily: expect.any(String) })
+    const custom = buildMermaidTheme('light', 'preview', { theme: 'forest', themeVariables: { lineColor: 'red' } })
+    expect(custom.config.themeVariables).toMatchObject({ lineColor: 'red', background: '#ffffff' })
+    expect(custom.key).not.toEqual(forest.key)
+  })
+
+  test('预览指纹按生效配置计算，禁止覆盖安全选项，明暗主题分开', () => {
+    const base = buildMermaidTheme('light', 'preview', {})
+    const guarded = buildMermaidTheme('light', 'preview', {
+      securityLevel: 'loose', startOnLoad: true, suppressErrorRendering: false, maxTextSize: 1,
+    })
+    expect(guarded.config).toMatchObject({ securityLevel: 'strict', startOnLoad: false, suppressErrorRendering: true })
+    expect(guarded.config.maxTextSize).toBeUndefined()
+    expect(guarded.key).toBe(base.key)
+    expect(buildMermaidTheme('dark', 'preview', {}).key).not.toBe(base.key)
+  })
+
+  test('导出固定纯文本标签，保留用户字体和中文回退，不改预览配置', () => {
+    const user = { htmlLabels: true, themeVariables: { fontFamily: 'Sample' } }
+    const file = buildMermaidTheme('light', 'export', user)
+    expect(file.key).toBeNull()
+    expect(file.config.htmlLabels).toBe(false)
+    expect(file.config.themeVariables).toMatchObject({ fontFamily: expect.stringMatching(/^Sample, .*PingFang SC/) })
+    const preview = buildMermaidTheme('light', 'preview', user)
+    expect(preview.config).toMatchObject({ htmlLabels: true, themeVariables: { fontFamily: 'Sample' } })
   })
 })

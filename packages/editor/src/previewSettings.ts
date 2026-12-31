@@ -1,6 +1,6 @@
 import type { PreviewSettings } from './blockPaint.ts'
 import { getSettings, notify } from './settings.ts'
-import { mermaidRenderSignature } from './mermaid.ts'
+import { mermaidRenderSignature } from './mermaidTheme.ts'
 import { setEmojiShortcodes } from './emojiShortcode.ts'
 
 export function previewSettings(): PreviewSettings {

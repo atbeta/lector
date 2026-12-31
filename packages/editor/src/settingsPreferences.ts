@@ -1,6 +1,6 @@
 import { DEFAULT_SETTINGS, typographyHome } from '@lector/core'
 import { t } from './i18n.ts'
-import { parseMermaidConfig } from './mermaid.ts'
+import { parseMermaidConfig } from './mermaidConfig.ts'
 import { UI_ZOOM_STEPS } from './settings.ts'
 import type { SettingsForm } from './settingsForm.ts'
 import { bindText, cellRow, groupLabel, h, row, toggleRow } from './settingsRows.ts'
@@ -113,7 +113,7 @@ export function buildMarkdown(markdown: HTMLElement, form: SettingsForm) {
   mermaidRow.querySelector('.row-text')?.appendChild(mermaidHint)
   const syncMermaidHint = () => {
     // 解析失败时**不**报错到控制台就完事：用户要在这里看到哪一行不对。
-    // 图不会跟着坏——坏的 JSON 期间沿用上一份能用的配置（见 mermaid.ts 的 effectiveUserConfig）。
+    // 图不会跟着坏——坏的 JSON 期间沿用上一份能用的配置（见 mermaidConfig.ts 的 nextUserConfig）。
     const { error } = parseMermaidConfig(mermaidBox.value)
     mermaidHint.dataset.invalid = error ? 'true' : 'false'
     if (error) {

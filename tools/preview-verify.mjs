@@ -140,7 +140,7 @@ const graph = '~~~mermaid\nflowchart LR\n A --> B\n~~~\n\nunchanged'
 await check('Mermaid 随系统主题和配置刷新，普通段落保持原节点', graph, async (page, settings) => {
   await settings({ theme: 'system' })
   const svg = page.locator('.mermaid-diagram svg').first()
-  const p = await page.locator('#content .preview p').elementHandle()
+  const p = await page.locator('#content .preview > p', { hasText: 'unchanged' }).elementHandle()
   const light = await svg.elementHandle({ timeout: 15000 })
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.waitForFunction(el => !el.isConnected, light)
@@ -162,6 +162,22 @@ await check('聚焦图表随配置刷新，CM 不重挂', graph.replaceAll('~~~'
   await page.waitForFunction(el => !el.isConnected, first)
   assert.match(await svg.innerHTML(), /#abcdef/i)
   assert.ok(await cm.evaluate(el => el.isConnected))
+})
+
+await check('同一栏宽下改字号重测图表，切回原字号复用缓存，普通段落保持挂载', graph, async (page, settings) => {
+  await settings({ fontSize: 17 })
+  const svg = page.locator('.mermaid-diagram svg').first()
+  const first = await svg.elementHandle({ timeout: 15000 })
+  const id = await first.getAttribute('id')
+  const paragraph = await page.locator('#content .preview > p', { hasText: 'unchanged' }).elementHandle()
+  await settings({ fontSize: 24 })
+  await page.waitForFunction(el => !el.isConnected, first)
+  const second = await svg.elementHandle()
+  assert.notEqual(await second.getAttribute('id'), id)
+  await settings({ fontSize: 17 })
+  await page.waitForFunction(el => !el.isConnected, second)
+  assert.equal(await svg.getAttribute('id'), id)
+  assert.ok(await paragraph.evaluate(el => el.isConnected))
 })
 
 await browser.close()

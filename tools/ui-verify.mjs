@@ -2061,7 +2061,7 @@ const summary = {
     // 两个环境只要字体度量不一致，多出来的行就落在框外被 SVG 裁掉——
     // 字没丢，是画到框外了。用户看到的是「`_Full_Open` 整段消失」。
     // 两处漏都会触发：CSS 断行规则泄漏（reader.css 那条 overflow-wrap）和
-    // 测量容器的字体度量（mermaid.ts 的 applyReadingMetrics）。
+    // 测量容器的字体度量（mermaidMeasurement.ts 的 measureMermaid）。
     // 判据用「label 的实际高度 > foreignObject 高度」——直接量，不猜是哪层坏了。
     const clipped = await page.evaluate(() => {
       const bad = []

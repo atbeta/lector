@@ -7,6 +7,7 @@
 
 import { createMermaidTasks } from './mermaidTasks.ts'
 import { renderMermaidSvg } from './mermaid.ts'
+import { currentMermaidMode } from './mermaidTheme.ts'
 import { createMermaidExportButton } from './mermaidExportMenu.ts'
 import { t } from './i18n.ts'
 
@@ -60,10 +61,6 @@ export function createMermaidLivePanel(
   )
   head.append(exporter.button)
 
-  function currentTheme(): 'light' | 'dark' {
-    return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light'
-  }
-
   function showSvg(svg: string): void {
     body.classList.remove('rendering')
     body.replaceChildren()
@@ -86,7 +83,7 @@ export function createMermaidLivePanel(
     body.classList.add('rendering')
     void tasks.render(
       body,
-      () => renderMermaidSvg(source, currentTheme(), undefined, body.clientWidth || undefined),
+      () => renderMermaidSvg(source, currentMermaidMode(), undefined, body.clientWidth, body),
       showSvg,
       showError,
     )
@@ -122,8 +119,10 @@ export function createMermaidLivePanel(
     tasks.cancel(body)
   }
 
-  // 首帧直接渲，不防抖：聚焦瞬间就该看到图
-  renderNow(lastSource)
+  // 调用方在本轮同步挂载面板。等挂载后再量首帧，否则宽度为零，会误用其他块的栏宽。
+  queueMicrotask(() => {
+    if (!destroyed && timer === null && !body.classList.contains('rendering')) renderNow(lastSource)
+  })
 
   // 面板在聚焦块里：点它不该冒泡去 content click，否则会按坐标重放光标。
   // 点图本身才放大（已经在改源码，灯箱是「看清这张图」）。

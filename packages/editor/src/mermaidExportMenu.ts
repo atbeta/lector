@@ -30,7 +30,7 @@ export function createMermaidExportButton(
     const current = () => ticket === generation && button.isConnected
     button.disabled = true
     try {
-      const status = await run(kind, getCode(), getWidth(), current)
+      const status = await run(kind, getCode(), getWidth(), current, button)
       if (!current()) return
       if (status === 'copied') showToast(t('menuCopied'))
       if (status === 'saved') showToast(t('mermaidSaved'))
