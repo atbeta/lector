@@ -3,7 +3,8 @@ import type { DocumentSession } from './documentSession.ts'
 import type { ViewMode } from './viewMode.ts'
 import { createMdastRenderer } from './mdastHtml.ts'
 import { createBlockPaintCache, type PreviewSettings } from './blockPaint.ts'
-import { createBlockElements, prepareBlockShell } from './blockElements.ts'
+import { createCodePreviews } from './codePreview.ts'
+import { createBlockElements } from './blockElements.ts'
 import { createBlockLayout } from './blockLayout.ts'
 import { createBlockRenderSchedule } from './blockRenderSchedule.ts'
 import { createScrollAnchor } from './scrollAnchor.ts'
@@ -25,7 +26,8 @@ export function createBlockRenderer(host: BlockRenderHost) {
   const { contentEl, session, getViewMode, blocksMounted, mountFocused } = host
   const html = createMdastRenderer(host.settings)
   const lastPaint = createBlockPaintCache(() => session.focusedId, host.settings)
-  const layout = createBlockLayout(contentEl)
+  const code = createCodePreviews(getViewMode)
+  const layout = createBlockLayout(contentEl, code.whenIdle)
   const captureAnchor = createScrollAnchor(contentEl)
   const blockIndex = new Map<string, BlockView>()
   let indexedBlocks: BlockView[] | null = null
@@ -37,13 +39,13 @@ export function createBlockRenderer(host: BlockRenderHost) {
     blockAt: (index) => session.blocks[index],
     findBlock,
     cache: lastPaint,
-    prepareShell: prepareBlockShell,
+    prepareShell: (el, block) => elements.prepareShell(el, block),
     isFocused: block => block.id === session.focusedId,
     paintBlock,
     onShellsDone: host.onShellsDone,
   })
   const elements = createBlockElements({
-    contentEl, getViewMode, mountFocused,
+    contentEl, code, mountFocused,
     renderBlockHtml: html.renderBlockHtml,
     invalidateLayout: layout.invalidate,
     release(id, el) {

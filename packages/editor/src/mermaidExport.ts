@@ -13,10 +13,6 @@
 //      （stripForeignObjects）。
 
 import { saveBinaryFile, writeClipboardImage } from '@lector/shell-web'
-import { hideContextMenu, isContextMenuOpenFor, showContextMenu } from './contextMenu.ts'
-import { showToast } from './feedback.ts'
-import { iconSvg } from './icons.ts'
-import { t } from './i18n.ts'
 import { mermaidExportFontStack, renderMermaidExportSvg } from './mermaid.ts'
 
 export const MAX_EXPORT_EDGE = 8192
@@ -166,12 +162,17 @@ export async function exportMermaidDiagram(
   kind: MermaidExportKind,
   code: string,
   columnWidth?: number,
+  current: () => boolean = () => true,
 ): Promise<'copied' | 'saved' | 'cancelled'> {
+  if (!current()) return 'cancelled'
   const source = code.trim()
   if (!source) throw new Error('empty diagram')
   const theme: 'light' | 'dark' =
     document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light'
+  const background = kind === 'jpeg' ? paperColor() : ''
   const svg = await renderMermaidExportSvg(source, theme, columnWidth)
+  // 渲染、栅格化期间原图可能已被替换。交给系统之前最后复核一次。
+  if (!current()) return 'cancelled'
   if (kind === 'svg') {
     const prepared = prepareExportSvg(svg)
     const ok = await saveBinaryFile('diagram.svg', new TextEncoder().encode(prepared), [
@@ -180,65 +181,20 @@ export async function exportMermaidDiagram(
     return ok ? 'saved' : 'cancelled'
   }
   const mime = kind === 'jpeg' ? 'image/jpeg' : 'image/png'
-  const blob = await rasterizeSvg(svg, mime, paperColor())
+  const blob = await rasterizeSvg(svg, mime, background)
+  if (!current()) return 'cancelled'
   if (kind === 'clipboard') {
-    await writeClipboardImage(await blobToDataUrl(blob))
+    const data = await blobToDataUrl(blob)
+    if (!current()) return 'cancelled'
+    await writeClipboardImage(data)
     return 'copied'
   }
   const ext = kind === 'jpeg' ? 'jpg' : 'png'
   const label = kind === 'jpeg' ? 'JPEG' : 'PNG'
-  const ok = await saveBinaryFile(`diagram.${ext}`, await bytesOf(blob), [
+  const bytes = await bytesOf(blob)
+  if (!current()) return 'cancelled'
+  const ok = await saveBinaryFile(`diagram.${ext}`, bytes, [
     { name: label, extensions: [ext] },
   ])
   return ok ? 'saved' : 'cancelled'
-}
-
-/** 图卡 / 实时预览共用的导出按钮。菜单：复制为图片，另存为 SVG / PNG / JPEG。 */
-export function mountMermaidExportButton(
-  getCode: () => string,
-  getWidth: () => number | undefined,
-): HTMLButtonElement {
-  const btn = document.createElement('button')
-  btn.type = 'button'
-  btn.className = 'mermaid-export'
-  btn.innerHTML = iconSvg('fileOutput', 14)
-  btn.setAttribute('aria-label', t('mermaidExport'))
-  btn.dataset.tip = t('mermaidExport')
-  btn.addEventListener('click', (e) => {
-    e.stopPropagation()
-    e.preventDefault()
-    if (btn.disabled) return
-    if (isContextMenuOpenFor(btn)) {
-      hideContextMenu()
-      return
-    }
-    const r = btn.getBoundingClientRect()
-    const run = (kind: MermaidExportKind) => {
-      void (async () => {
-        btn.disabled = true
-        try {
-          const status = await exportMermaidDiagram(kind, getCode(), getWidth())
-          if (status === 'copied') showToast(t('menuCopied'))
-          else if (status === 'saved') showToast(t('mermaidSaved'))
-        } catch (err) {
-          console.error('[lector] mermaid export', err)
-          showToast(t('mermaidExportFailed'))
-        } finally {
-          btn.disabled = false
-        }
-      })()
-    }
-    showContextMenu(
-      [
-        { label: t('mermaidCopyImage'), run: () => run('clipboard') },
-        { separatorBefore: true, label: t('mermaidSaveSvg'), run: () => run('svg') },
-        { label: t('mermaidSavePng'), run: () => run('png') },
-        { label: t('mermaidSaveJpeg'), run: () => run('jpeg') },
-      ],
-      Math.round(r.left),
-      Math.round(r.bottom + 6),
-      btn,
-    )
-  })
-  return btn
 }

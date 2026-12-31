@@ -1,14 +1,13 @@
 import { isWhitespaceGap, type BlockView } from '@lector/core'
-import type { ViewMode } from './viewMode.ts'
 import { iconSvg } from './icons.ts'
 import { t } from './i18n.ts'
-import { decorateCodeBlock, teardownCodePreview } from './codePreview.ts'
+import type { createCodePreviews } from './codePreview.ts'
 import { headingDepth } from './outlineModel.ts'
 import { applyKeyedChildren } from './reconcile.ts'
 
 interface ElementHost {
   contentEl: HTMLElement
-  getViewMode(): ViewMode
+  code: ReturnType<typeof createCodePreviews>
   mountFocused(el: HTMLElement, host: HTMLElement, block: BlockView): void
   renderBlockHtml(mdast: unknown, raw: string): string
   release(id: string, el: HTMLElement): void
@@ -32,16 +31,6 @@ function createBlockEl(block: BlockView): HTMLElement {
   applyBlockMeta(el, block)
   if (isWhitespaceGap(block)) el.classList.add('gap')
   return el
-}
-
-// 缓存失效不代表旧节点已拆掉。切回屏外占位前也必须解绑图表并清掉聚焦外观。
-export function prepareBlockShell(el: HTMLElement, block: BlockView): void {
-  if (el.hasChildNodes()) {
-    teardownCodePreview(el)
-    el.replaceChildren()
-  }
-  el.className = 'block'
-  applyBlockMeta(el, block)
 }
 
 /**
@@ -81,8 +70,16 @@ function appendBlockChrome(el: HTMLElement, block: BlockView): void {
 
 /** 块元素按 id 复用。暂离块档只摘下，删除和换文档则释放元素持有的资源。 */
 export function createBlockElements(host: ElementHost) {
-  const { contentEl, mountFocused, getViewMode } = host
+  const { contentEl, mountFocused, code } = host
   const blocksEl = new Map<string, HTMLElement>()
+
+  // 缓存失效不代表旧节点已拆掉。切回屏外占位前也必须解绑图表并清掉聚焦外观。
+  function prepareShell(el: HTMLElement, block: BlockView): void {
+    code.release(el)
+    if (el.hasChildNodes()) el.replaceChildren()
+    el.className = 'block'
+    applyBlockMeta(el, block)
+  }
 
   function elementFor(block: BlockView): HTMLElement {
     let el = blocksEl.get(block.id)
@@ -98,7 +95,7 @@ export function createBlockElements(host: ElementHost) {
     const el = blocksEl.get(id)
     if (!el) return
     host.release(id, el)
-    teardownCodePreview(el)
+    code.release(el)
     el.remove()
     blocksEl.delete(id)
     host.invalidateLayout()
@@ -124,6 +121,7 @@ export function createBlockElements(host: ElementHost) {
       }
       if (changed) applyKeyedChildren(contentEl, desired.slice(0, end))
     }
+    code.resume()
     return desired
   }
 
@@ -140,7 +138,7 @@ export function createBlockElements(host: ElementHost) {
   }
 
   function paint(el: HTMLElement, block: BlockView, focus: boolean) {
-    teardownCodePreview(el)
+    code.release(el)
     applyBlockMeta(el, block)
     el.replaceChildren()
     if (block.kind === 'pending' || isWhitespaceGap(block)) {
@@ -161,23 +159,21 @@ export function createBlockElements(host: ElementHost) {
       preview.className = 'preview reading-prose'
       preview.innerHTML = host.renderBlockHtml(block.mdast, block.raw)
       el.appendChild(preview)
-      if (block.kind === 'code') decorateCodeBlock(preview, getViewMode)
+      if (block.kind === 'code') code.decorate(el, preview)
     }
     appendBlockChrome(el, block)
   }
 
   function detach() {
+    code.pause()
     for (const el of blocksEl.values()) el.remove()
   }
 
   function reset() {
-    // 块表可能已经被替换，以实际持有的元素为准。
-    for (const el of blocksEl.values()) {
-      if (el.dataset.kind === 'code') teardownCodePreview(el)
-      el.remove()
-    }
+    code.reset()
+    for (const el of blocksEl.values()) el.remove()
     blocksEl.clear()
   }
 
-  return { prepare, append, paint, forget, detach, reset, get: (id: string) => blocksEl.get(id) }
+  return { prepare, prepareShell, append, paint, forget, detach, reset, get: (id: string) => blocksEl.get(id) }
 }

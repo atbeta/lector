@@ -5,8 +5,9 @@
 // 的错误信息，上一版图保留不闪。架构红线不碰：CM 仍是裸编辑器只编源码，
 // 面板活在块的预览容器里，不用任何 Decoration widget。
 
+import { createMermaidTasks } from './mermaidTasks.ts'
 import { renderMermaidSvg } from './mermaid.ts'
-import { mountMermaidExportButton } from './mermaidExport.ts'
+import { createMermaidExportButton } from './mermaidExportMenu.ts'
 import { t } from './i18n.ts'
 
 /** 从块 raw（含围栏）里剥出 mermaid 源码。编辑中间态缺收尾围栏也能剥。 */
@@ -49,15 +50,15 @@ export function createMermaidLivePanel(
   el.append(head, body, errorBox)
 
   let timer: number | null = null
-  let seq = 0
+  const tasks = createMermaidTasks()
+  let destroyed = false
   let lastSource = extractMermaidSource(initialRaw)
   let lastGoodSvg: string | null = null
-  head.append(
-    mountMermaidExportButton(
-      () => lastSource,
-      () => Math.round(body.clientWidth) || undefined,
-    ),
+  const exporter = createMermaidExportButton(
+    () => lastSource,
+    () => Math.round(body.clientWidth) || undefined,
   )
+  head.append(exporter.button)
 
   function currentTheme(): 'light' | 'dark' {
     return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light'
@@ -82,22 +83,22 @@ export function createMermaidLivePanel(
   }
 
   function renderNow(source: string): void {
-    const mySeq = ++seq
     body.classList.add('rendering')
-    renderMermaidSvg(source, currentTheme(), undefined, body.clientWidth || undefined)
-      .then((svg) => {
-        if (!el.isConnected || mySeq !== seq) return
-        showSvg(svg)
-      })
-      .catch((err: unknown) => {
-        if (!el.isConnected || mySeq !== seq) return
-        showError(err instanceof Error ? err.message : String(err))
-      })
+    void tasks.render(
+      body,
+      () => renderMermaidSvg(source, currentTheme(), undefined, body.clientWidth || undefined),
+      showSvg,
+      showError,
+    )
   }
 
   function update(raw: string): void {
+    if (destroyed) return
     const source = extractMermaidSource(raw)
     if (source === lastSource) return
+    // 输入防抖期间旧图的结果已经过期。
+    tasks.cancel(body)
+    exporter.cancel()
     lastSource = source
     if (timer !== null) clearTimeout(timer)
     timer = window.setTimeout(() => {
@@ -107,15 +108,18 @@ export function createMermaidLivePanel(
   }
 
   function refresh(): void {
+    if (destroyed) return
     if (timer !== null) clearTimeout(timer)
     timer = null
     renderNow(lastSource)
   }
 
   function destroy(): void {
+    destroyed = true
+    exporter.destroy()
     if (timer !== null) clearTimeout(timer)
     timer = null
-    seq += 1
+    tasks.cancel(body)
   }
 
   // 首帧直接渲，不防抖：聚焦瞬间就该看到图
@@ -125,7 +129,7 @@ export function createMermaidLivePanel(
   // 点图本身才放大（已经在改源码，灯箱是「看清这张图」）。
   el.addEventListener('click', (e) => e.stopPropagation())
   body.addEventListener('click', () => {
-    if (lastGoodSvg) onOpenLightbox(lastGoodSvg)
+    if (!destroyed && lastGoodSvg) onOpenLightbox(lastGoodSvg)
   })
 
   return { el, update, refresh, destroy }

@@ -195,7 +195,7 @@ await check('栏宽变化只重测附近的表格，离开后取消排队的测�
   const result = await page.evaluate(async () => {
     const { createBlockLayout } = await import('/src/blockLayout.ts')
     const { contentEl } = window.__it
-    const layout = createBlockLayout(contentEl)
+    const layout = createBlockLayout(contentEl, () => Promise.resolve())
     function addTable(top) {
       const block = document.createElement('div')
       block.className = 'block'

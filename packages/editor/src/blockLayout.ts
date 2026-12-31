@@ -1,9 +1,8 @@
-import { whenCodePreviewIdle } from './codePreview.ts'
 import { measureNearTables } from './wideTable.ts'
 import type { ViewMode } from './viewMode.ts'
 
 /** 仅在块视图挂载时观察栏宽和样式。切档和换文档时取消测量与延迟布局。 */
-export function createBlockLayout(contentEl: HTMLElement) {
+export function createBlockLayout(contentEl: HTMLElement, whenCodePreviewIdle: () => Promise<void>) {
   let active = false
   let mode: ViewMode | undefined
   let stale = true
