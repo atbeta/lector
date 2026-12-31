@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { EditorState, Facet, Transaction } from '@codemirror/state'
-import { history, undoDepth } from '@codemirror/commands'
-import { remountState, reusableHistory } from '../src/cm.ts'
+import { history, redo, redoDepth, undo, undoDepth } from '@codemirror/commands'
+import { remountState, reusableHistory } from '../src/cmHistory.ts'
 
 test('原文没变就还用原来的撤销栈', () => {
   let state = EditorState.create({ doc: '甲', extensions: [history()] })
@@ -46,9 +46,53 @@ test('复用旧状态挂新视图：新配置生效，撤销深度保留', () =>
 })
 
 test('旧状态搬不动就退化成全新状态，不把挂载卡死', () => {
-  // 没有 history 字段的旧状态：toJSON / fromJSON 走不通就丢历史重来，
+  // 没有 history 字段的旧状态就按当前配置重建，
   // 编辑面必须仍然可用（非核心能力降级，不阻塞核心）。
   const state = EditorState.create({ doc: '甲乙' })
   const next = remountState(state, '甲乙', [history()])
   expect(next.doc.toString()).toBe('甲乙')
+})
+
+test('重挂时自行核对正文，过期状态不能覆盖新内容和选区', () => {
+  const saved = EditorState.create({ doc: '旧', extensions: history() }).update({
+    changes: { from: 1, insert: '内容' },
+    selection: { anchor: 3 },
+  }).state
+  const next = remountState(saved, '新', history())
+  expect(next.doc.toString()).toBe('新')
+  expect(next.selection.main.head).toBe(0)
+  expect(undoDepth(next)).toBe(0)
+})
+
+test('同一正文重挂沿用不可变文本、选区和双向历史，不序列化全文', () => {
+  let state = EditorState.create({ doc: 'a\r\nb\rc', extensions: history() })
+  state = state.update({ changes: { from: 0, insert: '甲' }, selection: { anchor: 3, head: 1 } }).state
+  state = state.update({ changes: { from: 6, insert: '乙' }, userEvent: 'input.paste' }).state
+  const dispatch = (tr: Transaction) => { state = tr.state }
+  expect(undo({ state, dispatch })).toBe(true)
+  const previous = state
+  state = remountState(previous, '甲a\r\nb\rc', history())
+  expect(state.doc).toBe(previous.doc)
+  expect(state.selection.main.anchor).toBe(3)
+  expect(state.selection.main.head).toBe(1)
+  expect(undoDepth(state)).toBe(1)
+  expect(redoDepth(state)).toBe(1)
+  expect(redo({ state, dispatch })).toBe(true)
+  expect(state.doc.toString()).toBe('甲a\nb\nc乙')
+  expect(previous.doc.toString()).toBe('甲a\nb\nc')
+})
+
+test('切档前后的连续输入不能并成一笔撤销', () => {
+  const type = (state: EditorState, insert: string, time: number) => state.update({
+    changes: { from: state.doc.length, insert },
+    userEvent: 'input.type',
+    annotations: Transaction.time.of(time),
+  }).state
+  const saved = type(EditorState.create({ extensions: history() }), 'a', 10000)
+  expect(undoDepth(type(saved, 'b', 10001))).toBe(1)
+  const next = type(remountState(saved, 'a', history()), 'b', 10001)
+  expect(undoDepth(next)).toBe(2)
+  let text = ''
+  undo({ state: next, dispatch: tr => { text = tr.newDoc.toString() } })
+  expect(text).toBe('a')
 })

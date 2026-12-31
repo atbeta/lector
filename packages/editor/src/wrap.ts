@@ -21,6 +21,8 @@ export interface WrapOptions {
    * 给了它就按 `[选中](占位)` 处理，并且光标落在占位上（提示用户继续输入）。
    */
   placeholder?: string | undefined
+  /** 插入空链接时的本地化标签。 */
+  emptyLabel?: string
 }
 
 /** 判断位置是否落在单词字符上（字母/数字/CJK/下划线）。 */
@@ -39,106 +41,73 @@ function wordAt(text: string, pos: number): { from: number; to: number } | null 
   return from === to ? null : { from, to }
 }
 
-/**
- * 包裹或解包选区。
- *
- * 行为（与主流编辑器一致，用户不必学）：
- * - 有选区且已被定界符包住 → 解包
- * - 有选区 → 包裹，选中内容保持选中
- * - 无选区但光标在词内 → 包裹整个词并选中它（省掉「先选再按」）
- * - 无选区且不在词内 → 插入一对定界符，光标落在中间
- *
- * 两段式（链接）：`[选中](占位)`，光标落在占位上，选中内容保持。
- */
-export function toggleWrap(
-  text: string,
-  from: number,
-  to: number,
-  opts: WrapOptions,
-): WrapResult {
-  const { left, placeholder } = opts
-  const right = opts.right ?? left
+interface WrapSource {
+  length: number
+  sliceString(from: number, to: number): string
+  lineAt(pos: number): { text: string; from: number }
+}
 
-  // ── 两段式：链接 ──
+interface WrapEdit {
+  changes: { from: number; to: number; insert: string }[]
+  selection: WrapResult['selection']
+}
+
+/** 只改两端的标记，未改动的段落、行尾和查找坐标仍由原来的正文承载。 */
+export function wrapEdits(doc: WrapSource, from: number, to: number, opts: WrapOptions): WrapEdit {
+  const { left, right = left, placeholder } = opts
+  const range = (start: number, length: number) => ({ from: start, to: start + length })
+  const insert = (at: number, text: string) => ({ from: at, to: at, insert: text })
   if (placeholder !== undefined) {
-    // 已经是链接形式 `[x](y)` 且选区正好在里面 → 只选中 URL 部分，方便改
-    const around = text.slice(Math.max(0, from - 1), Math.min(text.length, to + 1))
-    const selected = text.slice(from, to)
-    const linkMatch = selected.match(/^\[([^\]]*)\]\(([^)]*)\)$/)
-    if (linkMatch) {
-      const urlFrom = from + linkMatch[1]!.length + 3 // `[` + 文本 + `](`
-      return { text, selection: { from: urlFrom, to: urlFrom + linkMatch[2]!.length } }
+    // 只有可能已经选中完整链接时才读取选区。已有链接只跳到地址，不制造正文变更。
+    if (to > from && doc.sliceString(from, from + 1) === '[' && doc.sliceString(to - 1, to) === ')') {
+      const match = doc.sliceString(from, to).match(/^\[([^\]]*)\]\(([^)]*)\)$/)
+      if (match) return { changes: [], selection: range(from + match[1]!.length + 3, match[2]!.length) }
     }
-    const label = selected || '链接文字'
-    const inner = `[${label}](${placeholder})`
-    const urlFrom = from + label.length + 3
-    void around
+    const label = from === to ? opts.emptyLabel ?? '链接文字' : ''
     return {
-      text: text.slice(0, from) + inner + text.slice(to),
-      // 光标一律落到 URL 占位：选中文字后按 ⌘K，用户接下来要做的就是「给个地址」，
-      // 继续选中原文字只会让他多按一次方向键。
-      selection: { from: urlFrom, to: urlFrom + placeholder.length },
+      changes: [insert(from, '[' + label), insert(to, '](' + placeholder + ')')],
+      selection: range(to + label.length + 3, placeholder.length),
     }
   }
 
-  // ── 空选区：词内包裹 ──
-  let sFrom = from
-  let sTo = to
   if (from === to) {
-    const w = wordAt(text, from)
-    if (!w) {
-      // 不在词里：插一对定界符，光标落到中间
-      const inner = `${left}${right}`
-      return {
-        text: text.slice(0, from) + inner + text.slice(to),
-        selection: { from: from + left.length, to: from + left.length },
-      }
-    }
-    sFrom = w.from
-    sTo = w.to
+    const line = doc.lineAt(from)
+    const word = wordAt(line.text, from - line.from)
+    if (!word) return { changes: [insert(from, left + right)], selection: range(from + left.length, 0) }
+    from = line.from + word.from
+    to = line.from + word.to
   }
 
-  const selected = text.slice(sFrom, sTo)
-
-  // ── 已包裹 → 解包 ──
-  const outerFrom = sFrom - left.length
-  const outerTo = sTo + right.length
-  const wrappedOutside =
-    outerFrom >= 0 &&
-    outerTo <= text.length &&
-    text.slice(outerFrom, sFrom) === left &&
-    text.slice(sTo, outerTo) === right
-  if (wrappedOutside) {
-    const inner = text.slice(sFrom, sTo)
+  // 先看选区外侧，再看是否连同标记一起选中了。
+  const wrapped = (start: number, end: number) =>
+    start >= 0 && end <= doc.length && end - start > left.length + right.length &&
+    doc.sliceString(start, start + left.length) === left && doc.sliceString(end - right.length, end) === right
+  if (wrapped(from - left.length, to + right.length)) {
+    from -= left.length
+    to += right.length
+  } else if (!wrapped(from, to)) {
     return {
-      text: text.slice(0, outerFrom) + inner + text.slice(outerTo),
-      selection: { from: outerFrom, to: outerFrom + inner.length },
+      changes: [insert(from, left), insert(to, right)],
+      selection: range(from + left.length, to - from),
     }
   }
-
-  // ── 选区自带定界符 → 解包（用户把标记一起选进来了） ──
-  if (selected.length >= left.length + right.length) {
-    const startsWith = selected.startsWith(left)
-    const endsWith = selected.endsWith(right)
-    // 单字符定界符（`*`）要避免把「**粗体**」误判成斜体标记：
-    // 只有左右都匹配且去掉后仍非空才算
-    if (startsWith && endsWith) {
-      const inner = selected.slice(left.length, selected.length - right.length)
-      if (inner.length > 0) {
-        return {
-          text: text.slice(0, sFrom) + inner + text.slice(sTo),
-          selection: { from: sFrom, to: sFrom + inner.length },
-        }
-      }
-    }
-  }
-
-  // ── 包裹 ──
-  const next = `${left}${selected}${right}`
   return {
-    text: text.slice(0, sFrom) + next + text.slice(sTo),
-    selection: { from: sFrom + left.length, to: sFrom + left.length + selected.length },
+    changes: [
+      { from, to: from + left.length, insert: '' },
+      { from: to - right.length, to, insert: '' },
+    ],
+    selection: range(from, to - from - left.length - right.length),
   }
+}
+
+export function toggleWrap(text: string, from: number, to: number, opts: WrapOptions): WrapResult {
+  const { changes, selection } = wrapEdits({
+    length: text.length,
+    sliceString: (a, b) => text.slice(a, b),
+    lineAt: () => ({ text, from: 0 }),
+  }, from, Math.min(to, text.length), opts)
+  for (const edit of changes.reverse()) text = text.slice(0, edit.from) + edit.insert + text.slice(edit.to)
+  return { text, selection }
 }
 
 /**

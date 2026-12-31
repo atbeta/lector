@@ -3,7 +3,7 @@ import type { EditorState } from '@codemirror/state'
 import type { BlockView } from '@lector/core'
 import type { DocumentSurface } from './documentSurface.ts'
 import type { BlockOperations } from './blockOperations.ts'
-import { reusableHistory } from './cm.ts'
+import { reusableHistory } from './cmHistory.ts'
 
 type Direction = 'undo' | 'redo'
 

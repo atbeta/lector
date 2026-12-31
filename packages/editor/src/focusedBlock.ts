@@ -103,9 +103,9 @@ export function createFocusedBlock({
       showWhitespace: getSettings().showWhitespace,
       // 行号只给代码块：段落块挂 gutter 没有意义
       lineNumbers: block.kind === 'code' && getSettings().codeLineNumbers,
-      // 块内历史见底后，⌘Z 接着撤块级操作（见 cm.ts 的 Mod-z）
+      // 块内历史见底后，⌘Z 接着撤块级操作（见 cmKeymap.ts 的 Mod-z）
       onUndoFallback: history.undoFallback,
-      // 块内重做历史见底后，⌘⇧Z / Ctrl+Y 接着放块级 / 切档的重做（见 cm.ts）
+      // 块内重做历史见底后，⌘⇧Z / Ctrl+Y 接着放块级 / 切档的重做（见 cmKeymap.ts）
       onRedoFallback: history.redoFallback,
       // 代码块里不做 HTML→Markdown：那里要的是代码原文
       pasteHtmlAsMarkdown: block.kind !== 'code',

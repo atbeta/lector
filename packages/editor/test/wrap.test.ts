@@ -2,7 +2,9 @@
 // 所以把每个分支都钉一遍。
 
 import { describe, expect, test } from 'bun:test'
-import { expandFence, linkifyPastedUrl, toggleWrap } from '../src/wrap.ts'
+import { EditorState } from '@codemirror/state'
+import { WholeDocumentText } from '../src/sourceText.ts'
+import { expandFence, linkifyPastedUrl, toggleWrap, wrapEdits } from '../src/wrap.ts'
 
 const w = (t: string, f: number, l: number, left: string, right?: string) =>
   toggleWrap(t, f, l, { left, right })
@@ -107,6 +109,59 @@ describe('代码围栏展开', () => {
   test('光标不在行尾 / 行内有内容 → 不处理', () => {
     expect(expandFence('```ts', 5, 0)).toBeNull()
     expect(expandFence('```', 1, 0)).toBeNull()
+  })
+})
+
+describe('局部格式事务', () => {
+  test('跨行选区加粗与解包只改两端，保留所有混合行尾和非 BMP 字符', () => {
+    const raw = '首行\r\n甲\r乙\n💡\r\n末尾'
+    const body = new WholeDocumentText()
+    body.reset(raw)
+    let state = EditorState.create({ doc: raw, selection: { anchor: 3, head: 9 } })
+    function format() {
+      const { from, to } = state.selection.main
+      const edit = wrapEdits(state.doc, from, to, { left: '**' })
+      const tr = state.update({
+        changes: edit.changes,
+        selection: { anchor: edit.selection.from, head: edit.selection.to },
+      })
+      body.update(tr.changes.desc)
+      state = tr.state
+      const range = state.selection.main
+      expect(state.sliceDoc(range.from, range.to)).toBe('甲\n乙\n💡')
+      return body.serialize(state.doc)
+    }
+    expect(format()).toBe('首行\r\n**甲\r乙\n💡**\r\n末尾')
+    expect(format()).toBe(raw)
+  })
+
+  test('词内包裹按所在行计算绝对位置，已是链接时只选择地址', () => {
+    const state = EditorState.create({ doc: '前文\nabc [文](url)' })
+    const { doc } = state
+    const code = wrapEdits(doc, 4, 4, { left: '`' })
+    expect(code.selection).toEqual({ from: 4, to: 7 })
+    expect(state.update({ changes: code.changes }).newDoc.toString()).toBe('前文\n`abc` [文](url)')
+    const link = wrapEdits(doc, 7, 15, { left: '[', placeholder: 'url' })
+    expect(link.changes).toEqual([])
+    expect(link.selection).toEqual({ from: 11, to: 14 })
+  })
+
+  test('长选区加粗只读取定界符附近，编辑范围不包括选中的正文', () => {
+    const length = 20_000_000
+    const doc = {
+      length,
+      sliceString(from: number, to: number) {
+        expect(to - from).toBeLessThanOrEqual(2)
+        return 'x'.repeat(to - from)
+      },
+      lineAt(): never { throw new Error('不应读取整行') },
+    }
+    const edit = wrapEdits(doc, 8, length - 8, { left: '**' })
+    expect(edit.changes).toEqual([
+      { from: 8, to: 8, insert: '**' },
+      { from: length - 8, to: length - 8, insert: '**' },
+    ])
+    expect(edit.selection).toEqual({ from: 10, to: length - 6 })
   })
 })
 

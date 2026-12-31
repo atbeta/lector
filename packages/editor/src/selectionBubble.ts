@@ -18,14 +18,10 @@
 import type { EditorView } from '@codemirror/view'
 import { t } from './i18n.ts'
 import { iconSvg } from './icons.ts'
-import { formatSelection } from './cm.ts'
+import { formatSelection } from './cmCommands.ts'
+import type { CmSelection } from './cmConfig.ts'
 
-export interface BubbleSelection {
-  text: string
-  from: number
-  to: number
-  rect: DOMRect
-}
+export type BubbleSelection = CmSelection
 
 let panel: HTMLElement | null = null
 let view: EditorView | null = null

@@ -1,35 +1,40 @@
 import { describe, expect, test } from 'bun:test'
-import { EditorState } from '@codemirror/state'
+import { EditorState, Facet } from '@codemirror/state'
+import { undoDepth } from '@codemirror/commands'
+import { editorExtensions } from '../src/cmExtensions.ts'
 import { findHitField } from '../src/cmFind.ts'
+import type { EditorialConfig } from '../src/cmConfig.ts'
 
-/**
- * 整篇 CM 的查找标记。
- *
- * 大文件档和源码档都不建块，查找只能靠这份 StateField 画高亮。
- * 它曾经挂在 `largeDocument` 这个性能闸门上，源码档因此静默失去高亮——
- * 计数照常、Enter 照样翻序号，正文里却什么都不显示。
- *
- * 这里不建 EditorView：那要 DOM，而 bun test 没有。要守的不变量是
- * 「field 装没装上」——当初坏的就是这一点，装饰集的内容由浏览器脚本覆盖。
- */
-const make = (doc: string, whole: boolean): EditorState =>
-  EditorState.create({ doc, extensions: whole ? [findHitField] : [] })
+/** 直接走生产装配。手工按 wholeDocument 选择字段会绕过本来要检查的条件。 */
+function make(options: Partial<EditorialConfig>): EditorState {
+  const extensions = editorExtensions({
+    showWhitespace: false,
+    autoCharacterPairs: false,
+    ...options,
+  }, () => {}, () => {})
+  return EditorState.create({ doc: 'a Markdown b\nMarkdown', extensions })
+}
 
-describe('整篇 CM 的查找标记', () => {
-  test('给了 wholeDocument 才装得上 findHitField', () => {
-    const s = make('a Markdown b\nMarkdown', true)
-    expect(() => s.field(findHitField)).not.toThrow()
-    expect(s.field(findHitField).size).toBe(0)
+describe('CodeMirror 扩展装配', () => {
+  test('源码档未开大文件闸门也有查找字段', () => {
+    expect(make({ wholeDocument: true }).field(findHitField).size).toBe(0)
   })
 
-  test('没给 wholeDocument 就没有这个 field（applyFind 的判据必须与之一致）', () => {
-    expect(() => make('a Markdown b', false).field(findHitField)).toThrow()
+  test('块档不注册整篇查找，变更通知和性能开关均不授予查找能力', () => {
+    expect(make({}).field(findHitField, false)).toBeUndefined()
+    expect(make({ largeDocument: true }).field(findHitField, false)).toBeUndefined()
+    expect(make({ onDocChanged: () => {} }).field(findHitField, false)).toBeUndefined()
   })
 
-  test('两个整篇档用的是同一份能力，不因 largeDocument 分叉', () => {
-    // 挂载条件只认 wholeDocument。这条防的是有人把它改回 largeDocument——
-    // 那会让源码档再次静默失效，而大文件档看不出来（它两个标记都有）。
-    const asWhole = make('x', true)
-    expect(asWhole.field(findHitField).size).toBe(0)
+  test('大文件档保留整篇查找能力', () => {
+    expect(make({ wholeDocument: true, largeDocument: true }).field(findHitField).size).toBe(0)
+  })
+
+  test('覆盖语言后仍有独立的历史，下一次装配不沿用旧语言', () => {
+    const marker = Facet.define<string>()
+    const state = make({ language: marker.of('diagram'), showWhitespace: true, autoCharacterPairs: true })
+    expect(state.facet(marker)).toEqual(['diagram'])
+    expect(undoDepth(state.update({ changes: { from: 0, insert: 'x' } }).state)).toBe(1)
+    expect(make({}).facet(marker)).toEqual([])
   })
 })
