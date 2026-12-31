@@ -24,7 +24,7 @@ const urlArg = args.find((a) => !a.startsWith('-'))
 const PORT = Number(process.env.LECTOR_VERIFY_PORT ?? 5199)
 const TARGET = urlArg ?? `http://localhost:${PORT}/`
 const CI_SCRIPTS = new Set([
-  'startup-verify', 'session-verify', 'bindings-verify', 'editor-chrome-verify', 'preview-verify',
+  'startup-verify', 'session-verify', 'bindings-verify', 'editor-chrome-verify', 'settings-verify', 'preview-verify',
 ])
 
 /** 顺序有意义：ui-verify 最全，挂在最前面，挂了也好先看见。 */
@@ -38,6 +38,7 @@ const SCRIPTS = [
   ['session-verify', 'tools/session-verify.mjs'],
   ['bindings-verify', 'tools/bindings-verify.mjs'],
   ['editor-chrome-verify', 'tools/editor-chrome-verify.mjs'],
+  ['settings-verify', 'tools/settings-verify.mjs'],
   ['preview-verify', 'tools/preview-verify.mjs'],
   ['block-indicator-verify', 'tools/block-indicator-verify.mjs'],
   ['source-dirty-verify', 'tools/source-dirty-verify.mjs'],

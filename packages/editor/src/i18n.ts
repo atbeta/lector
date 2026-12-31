@@ -156,6 +156,7 @@ export const zh = {
   imageTestCommand: '测试命令',
   imageTestOk: '✓ 命令可用，返回：{url}',
   imageTestFailed: '命令执行失败：{error}',
+  imageTestNoUrl: '未返回图片地址',
   // 状态行
   statWords: '{n} 词',
   statChars: '{n} 字符',
@@ -522,6 +523,7 @@ const en: Record<keyof typeof zh, string> = {
   imageTestCommand: 'Test command',
   imageTestOk: '✓ Command works, returned: {url}',
   imageTestFailed: 'Command failed: {error}',
+  imageTestNoUrl: 'No image URL returned',
   // Status bar
   statWords: '{n} words',
   statChars: '{n} chars',

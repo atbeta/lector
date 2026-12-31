@@ -57,6 +57,15 @@ IR 视图：未聚焦块自绘预览 DOM，聚焦块挂裸 CodeMirror 6 编该�
 
 执行 `bun test statusSummary pdfExport` 验证统计和导出时序。浏览器回归 `editor-chrome-verify` 通过模拟 IPC 验证 Windows 打印失败后的界面恢复。
 
+## 设置面板
+
+- `settingsModal.ts` 管理单个弹窗的焦点、快捷键和释放。切换语言会重建面板，保留分区和关闭回调。直接关闭、按 Esc、点击遮罩和离开页面共用同一条清理路径。
+- `settingsPanel.ts` 构建分区、导航、搜索与底栏。切分区和搜索只改变可见性，保留原控件。通用行、开关及文本输入绑定在 `settingsRows.ts`。
+- `settingsForm.ts` 负责表单写入，按每次操作读取最新设置，关联字段一起提交。控件共用一次设置订阅，输入时保留原始文本和光标，失焦后同步规范化的值。`settings.ts` 继续负责应用和持久化设置。
+- `settingsPreferences.ts` 处理外观、阅读、编辑和 Markdown。`settingsFiles.ts` 管理文件安全选项与外部应用，旧选择器回执不能覆盖更新的选择。`settingsImages.ts` 按 `imagePipeline` 显示生效值，命令、参数或超时变化后丢弃旧测试结果。`settingsReference.ts` 构建快捷键与关于页。
+
+执行 `bun test settingsForm` 验证写入和异步选择顺序。`bun run verify:ui -- --strict --ci` 包含 `settings-verify`，使用模拟的应用选择器和图床命令回执，不执行外部命令。
+
 ## 窗口事件与交互生命周期
 
 - `appBindings.ts` 绑定顶栏、状态行、快捷键、右键和原生菜单。`documentClick.ts` 处理正文点击，链接先拦截默认导航，普通拖选保留选区，任务勾选与右键共用目标定位。

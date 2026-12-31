@@ -18,7 +18,7 @@ interface LocaleHost {
 /** 语言变化只更新常驻控件。加载提示不能被空态覆盖，当前文档和灯箱保持原位。 */
 export function bindEditorLocale({ chrome, files, sidebar, outline, relabelWindowControls }: LocaleHost) {
   function refresh() {
-    if (document.querySelector('.settings-card')) reopenSettingsModal()
+    reopenSettingsModal()
     chrome.relabel()
     relabelWindowControls()
     relabelLightbox()

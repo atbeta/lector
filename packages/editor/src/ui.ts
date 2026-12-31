@@ -23,6 +23,7 @@ export function Segmented<T extends string>(
   value: T,
   options: Array<{ v: T; label: string }>,
   onChange: (v: T) => void,
+  signal?: AbortSignal,
 ): { root: HTMLElement; set: (v: T) => void } {
   const box = el('div', 'segmented')
   box.setAttribute('role', 'group')
@@ -58,7 +59,9 @@ export function Segmented<T extends string>(
     box.appendChild(btn)
   }
   placeIndicator()
-  new ResizeObserver(placeIndicator).observe(box)
+  const observer = new ResizeObserver(placeIndicator)
+  observer.observe(box)
+  signal?.addEventListener('abort', () => observer.disconnect(), { once: true })
   return { root: box, set: mark }
 }
 

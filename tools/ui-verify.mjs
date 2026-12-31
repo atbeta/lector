@@ -2422,7 +2422,7 @@ const summary = {
       note('error', '界面缩放滑块没有「家」刻度（100% 的位置应当看得见）')
     }
 
-    // 快捷键链路：读数在设置面板里实时跟着变（settingsModal 订阅了设置通知）。
+    // 快捷键链路：设置表单订阅配置通知，面板中的读数实时跟着变。
     const readZoomValue = () =>
       page.evaluate(() => {
         const row = [...document.querySelectorAll('.settings-row.cell')].find(

@@ -46,7 +46,10 @@ export function trapDialogFocus(card: HTMLElement, initial?: HTMLElement | null)
     }
   }
   document.addEventListener('keydown', onKey, true)
-  const frame = requestAnimationFrame(() => (initial ?? focusable()[0] ?? card).focus({ preventScroll: true }))
+  const frame = requestAnimationFrame(() => {
+    if (focusTrapStack.at(-1) !== card || card.contains(document.activeElement)) return
+    ;(initial ?? focusable()[0] ?? card).focus({ preventScroll: true })
+  })
   let disposed = false
   return () => {
     if (disposed) return
