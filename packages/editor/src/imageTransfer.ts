@@ -1,8 +1,8 @@
 import type { BlockView } from '@lector/core'
-import { isImageMime, pastedFileName, safeDropName } from './imageInsert.ts'
-import { detectEnv, listenShell, readBytes } from '@lector/shell-web'
+import { isImageMime, safeDropName } from './imageInsert.ts'
+import { detectEnv, listenShell } from '@lector/shell-web'
 import { t } from './i18n.ts'
-import type { ImageInsertRef } from './imageController.ts'
+import type { ImageInsertRef, createImageWriteback } from './imageWriteback.ts'
 
 /** 拖放提示图标：落进托盘的箭头，通用「放到这里」隐喻。 */
 const DROP_ICON =
@@ -10,10 +10,10 @@ const DROP_ICON =
 
 export function bindImageTransfer({
   getBlocks,
-  ingestImageFile,
+  insertFiles,
 }: {
   getBlocks(): readonly BlockView[]
-  ingestImageFile(file: File, name: string | null, insertRef?: ImageInsertRef | null): Promise<void>
+  insertFiles: ReturnType<typeof createImageWriteback>['insertFiles']
 }): void {
   function imageFilesFromList(list: FileList | DataTransferItemList | undefined | null): File[] {
     if (!list) return []
@@ -37,11 +37,7 @@ export function bindImageTransfer({
       const files = imageFilesFromList(e.clipboardData?.items)
       if (files.length === 0) return
       e.preventDefault()
-      void (async () => {
-        for (const f of files) {
-          await ingestImageFile(f, pastedFileName(new Date(), f.type) ?? safeDropName(f.name), { type: 'caret' })
-        }
-      })()
+      void insertFiles(files, { type: 'caret' }, true)
     },
     true,
   )
@@ -79,24 +75,10 @@ export function bindImageTransfer({
     dropOverlayEl = null
   }
 
-  /** 落点所在的块 id：用 elementFromPoint 命中 `.block:not(.gap)`。 */
-  function blockIdUnderPoint(x: number, y: number): { blockId: string; index: number } | null {
+  function dropTarget(x: number, y: number): ImageInsertRef {
     const el = document.elementFromPoint(x, y)
-    const blockEl = el?.closest<HTMLElement>('.block:not(.gap)')
-    if (!blockEl) return null
-    const id = blockEl.dataset.blockId
-    if (!id) return null
-    const index = getBlocks().findIndex((b) => b.id === id)
-    if (index < 0) return null
-    return { blockId: id, index }
-  }
-
-  function insertImagesAt(files: File[], insertRef: Parameters<typeof ingestImageFile>[2]): void {
-    void (async () => {
-      for (const f of files) {
-        await ingestImageFile(f, safeDropName(f.name) ?? pastedFileName(new Date(), f.type), insertRef)
-      }
-    })()
+    const blockId = el?.closest<HTMLElement>('.block:not(.gap)')?.dataset.blockId
+    return blockId && getBlocks().some(b => b.id === blockId) ? { type: 'afterBlock', blockId } : { type: 'caret' }
   }
 
   if (detectEnv() === 'shell') {
@@ -111,19 +93,7 @@ export function bindImageTransfer({
       await listenShell<{ paths: string[]; x: number; y: number }>('lector:drop-files', ({ paths, x, y }) => {
         hideDropOverlay()
         if (paths.length === 0) return
-        const hit = blockIdUnderPoint(x, y)
-        const insertRef: Parameters<typeof ingestImageFile>[2] = hit
-          ? { type: 'afterBlock', blockId: hit.blockId }
-          : { type: 'caret' }
-        void (async () => {
-          for (const p of paths) {
-            // WebView 的 File 对象拿不到磁盘路径，字节由壳读（read_file_bytes），
-            // 包成 File 走既有插入管线——落点定位、复制进 assets 全部不变。
-            const bytes = await readBytes(p)
-            const name = p.split(/[\\/]/).pop() ?? 'image'
-            await ingestImageFile(new File([bytes], name), safeDropName(name), insertRef)
-          }
-        })()
+        void insertFiles(paths, dropTarget(x, y))
       })
     })()
     return
@@ -149,10 +119,6 @@ export function bindImageTransfer({
     const files = imageFilesFromList(e.dataTransfer?.files)
     if (files.length === 0) return
     e.preventDefault()
-    const hit = blockIdUnderPoint(e.clientX, e.clientY)
-    const insertRef: Parameters<typeof ingestImageFile>[2] = hit
-      ? { type: 'afterBlock', blockId: hit.blockId }
-      : { type: 'caret' }
-    insertImagesAt(files, insertRef)
+    void insertFiles(files, dropTarget(e.clientX, e.clientY))
   })
 }

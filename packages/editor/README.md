@@ -38,6 +38,15 @@ IR 视图：未聚焦块自绘预览 DOM，聚焦块挂裸 CodeMirror 6 编该�
 
 执行 `bun test packages/editor/test/blockSurface.test.ts packages/editor/test/mdastSync.test.ts` 验证替换、保存回执和预览树更新。
 
+## 图片插入和上传
+
+- `imageController.ts` 负责图片菜单、预览事件和依赖装配。`imageTransfer.ts` 识别粘贴与拖放的文件和落点，整批交给同一个请求处理。
+- `imageWriteback.ts` 在选图、读取拖放路径和异步写盘前记录会话与文档路径。插入经 `DocumentSurface` 写入唯一占位，完成时只替换对应地址。输入、普通保存和切档期间仍可完成写回。另存为后只清理本次占位，重开文件后不再操作正文。修改已有图片通过 `editBlock` 校验块对象和原文，并登记一次撤销。
+- `imagePersistence.ts` 检查文件大小和磁盘路径，展开副本目录并按内容和设置复用任务。同一编辑器内的并发请求共享一次写盘或上传。换路径或重开文件后使用独立缓存，失败的任务允许重试。
+- `imageUpload.ts` 在发起操作时固定命令、参数和超时，执行 `imagePipeline` 的复制与上传策略。上传失败时使用已有副本或补存到文档目录。暂存文件始终尝试清理，清理失败不影响已获得的地址。
+
+执行 `bun test image` 验证去重、异常处理、上传和写回。浏览器会话测试另行覆盖跨档写回、重开同路径、批量拖放顺序和替换图片后的撤销重做。
+
 ## 块表和磁盘基线
 
 - `blockTable.ts` 负责首屏建表与整篇重解析。只有原文和类型都相同的首尾块可沿用旧 id。重建后，`documentModes.ts` 依据返回的 id 集合清理预览缓存和块内历史。

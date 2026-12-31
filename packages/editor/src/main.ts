@@ -141,7 +141,7 @@ function applyLocaleToUi(): void {
 chrome.init()
 bindImageTransfer({
   getBlocks: () => editor.getSession().blocks,
-  ingestImageFile: (f, name, ref) => images.ingestImageFile(f, name, ref),
+  insertFiles: images.insertFiles,
 })
 bindAppEvents({
   editor,

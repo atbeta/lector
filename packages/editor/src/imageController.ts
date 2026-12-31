@@ -2,14 +2,13 @@ import {
   imagePipeline,
   listImages,
   markdownImageIndex,
-  replaceImageUrl,
-  replaceImageAlt,
   type BlockView,
 } from '@lector/core'
 import {
   detectEnv,
   discardStagedImage,
   pickImageFiles,
+  readBytes,
   revealInFolder,
   runImageCommand,
   writeClipboardImage,
@@ -21,36 +20,28 @@ import { showPrompt } from './dialog.ts'
 import { showInLightbox } from './lightbox.ts'
 import { assetLocalPath } from './asset.ts'
 import { clipboardImageSource } from './imageClipboard.ts'
-import { docStem } from './paths.ts'
 import { showToast, copyText } from './feedback.ts'
 import { showContextMenu, type ContextMenuItem } from './contextMenu.ts'
 import { t } from './i18n.ts'
-import {
-  fileToBase64,
-  imageContentHash,
-  imageDedupKey,
-  imageMarkdown,
-  pastedFileName,
-  safeDropName,
-  splitUploadCommand,
-  expandImageDir,
-  findDedupImage,
-  rememberImage,
-  runImageIngest,
-  IMAGE_PENDING_SCHEME,
-} from './imageInsert.ts'
+import { createImageWriteback, type ImageIO } from './imageWriteback.ts'
 import type { DocumentEditor } from './documentEditor.ts'
 
-export type ImageInsertRef = { type: 'caret' } | { type: 'afterBlock'; blockId: string }
+const defaultImageIO: ImageIO = {
+  detectEnv, pickImageFiles, readBytes, runImageCommand, saveImage, stageImage, discardStagedImage,
+}
 
-export function createImageController({ editor }: {
+export function createImageController({ editor, io = defaultImageIO }: {
+  io?: ImageIO
   editor: Pick<
     DocumentEditor,
-    | 'getSession' | 'getViewMode' | 'focusBlock' | 'operations'
+    | 'getSession' | 'getViewMode' | 'focusBlock' | 'operations' | 'file'
     | 'insertImageMarkdownAtCaret' | 'replaceInDocument'
   >
 }) {
-  /** 图片上的菜单。 */
+  const { target: actionsFor, ...insertion } = createImageWriteback({
+    editor, io, getSettings, prompt: showPrompt, notify: showToast,
+  })
+
   /**
    * 图片在正文里的归属：哪个块、块内第几张 Markdown 图。
    * HTML `<img>` 带 data-html-img，不算进 listImages 下标；index 为 null 时
@@ -82,96 +73,6 @@ export function createImageController({ editor }: {
   }
 
   /**
-   * 跑一次上传命令：成功给 URL，失败把原因一并交回。
-   *
-   * 这里不 toast：失败后的后果随走法不同（留副本的走法是「改用了本地路径」，
-   * 不留副本的走法是「补落了一份副本」），得由调用方合成一句交代给用户。
-   */
-  async function tryUpload(absPath: string | null): Promise<{ url: string | null; error: string | null }> {
-    const s = getSettings()
-    const { command, preArgs } = splitUploadCommand(s.imageCommand)
-    if (!command || !absPath) return { url: null, error: 'no command' }
-    const res = await runImageCommand(
-      command,
-      [...preArgs, ...s.imageCommandArgs],
-      absPath,
-      s.imageCommandTimeoutMs,
-    ).catch(() => null)
-    if (res?.ok && res.url) return { url: res.url, error: null }
-    return { url: null, error: res?.error ?? 'unknown' }
-  }
-
-  /** 以发起时的整块原文定位图片，避免等待期间换文档或图片重排后改错地址。 */
-  function applyImageEdit(block: BlockView, before: string, next: string, label: string): boolean {
-    if (editor.operations.editBlock(block, before, next, label)) return true
-    showToast(t('imageDocChanged'))
-    return false
-  }
-
-  /** 手动上传：把这张图的本地文件传上去，用返回的 URL 替换它的地址。
-   *  这是「不自动上传也能上传」的那条路——与设置里的自动上传开关无关。 */
-  async function uploadImageAt(block: BlockView, index: number, absPath: string): Promise<void> {
-    const before = block.raw
-    const { url, error } = await tryUpload(absPath)
-    if (!url) {
-      showToast(t('imageUploadFailed', { error: error ?? 'unknown' }))
-      return
-    }
-    const next = replaceImageUrl(before, index, url)
-    if (next == null) {
-      showToast(t('imageFailed'))
-      return
-    }
-    if (!applyImageEdit(block, before, next, t('imageUndoUpload'))) return
-    showToast(t('imageUploaded'))
-  }
-
-  /** 编辑图片描述（alt）：小输入框确认后只改 `![…]` 那一段，URL 不动。 */
-  async function editImageAlt(block: BlockView, index: number): Promise<void> {
-    const before = block.raw
-    const img = listImages(before)[index]
-    if (!img) return
-    const next = await showPrompt({ title: t('imageEditAlt'), value: img.alt })
-    if (next === null || next === img.alt) return
-    const md = replaceImageAlt(before, index, next)
-    if (md == null) {
-      showToast(t('imageFailed'))
-      return
-    }
-    applyImageEdit(block, before, md, t('imageUndoAlt'))
-  }
-
-  /** 替换图片文件：选新图 → 走同一条落盘链路 → 只换 URL 段，alt 保留。 */
-  function replaceImageFile(block: BlockView, index: number): void {
-    const before = block.raw
-    void pickImageFiles(false).then(async (files) => {
-      const file = files[0]
-      if (!file) return
-      try {
-        const src = await persistImageBytes(file.name, file)
-        if (!src) return
-        const md = replaceImageUrl(before, index, src)
-        if (md == null) {
-          showToast(t('imageFailed'))
-          return
-        }
-        if (!applyImageEdit(block, before, md, t('imageUndoReplace'))) return
-        showToast(t('imageReplaced'))
-      } catch (err) {
-        showToast(`${t('imageFailed')}：${String(err)}`)
-      }
-    })
-  }
-
-  /** 从文件选择器插入图片：块菜单 / 原生编辑菜单共用。 */
-  async function pickAndInsert(insertRef?: ImageInsertRef | null): Promise<void> {
-    const files = await pickImageFiles(true)
-    for (const file of files) {
-      await ingestImageFile(file, safeDropName(file.name) ?? pastedFileName(new Date(), file.type), insertRef)
-    }
-  }
-
-  /**
    * 图片动作菜单：只放「针对这一张图」能做的事。
    *
    * 点击图片的意图是「看一眼 / 换个地址 / 拿到它」，不是编辑源码——
@@ -180,15 +81,16 @@ export function createImageController({ editor }: {
    */
   function imageMenuItems(img: HTMLImageElement): ContextMenuItem[] {
     const target = imageTarget(img)
+    const actions = target?.index != null ? actionsFor(target.block, target.index) : null
     const items: ContextMenuItem[] = [
       { label: t('imageView'), run: () => showInLightbox(img.src, img.alt) },
     ]
     if (target) {
       // mutates：改文档的项阅读档不出现——过滤在 documentMenus 的 forMode()
       const mdIndex = target.index
-      if (mdIndex != null) {
-        items.push({ label: t('imageEditAlt'), mutates: true, run: () => void editImageAlt(target.block, mdIndex) })
-        items.push({ label: t('imageReplace'), mutates: true, run: () => replaceImageFile(target.block, mdIndex) })
+      if (mdIndex != null && actions) {
+        items.push({ label: t('imageEditAlt'), mutates: true, run: () => void actions.editAlt() })
+        items.push({ label: t('imageReplace'), mutates: true, run: () => void actions.replace() })
         items.push({ label: t('imageEditSource'), mutates: true, run: () => focusImageSource(target.block, mdIndex) })
       } else {
         // HTML <img>：没有 Markdown 语法可改，只聚焦该块露出源码
@@ -238,15 +140,24 @@ export function createImageController({ editor }: {
     // 上传项的条件只有两条：配了命令、这张图手上有本地文件。
     // 与「自动上传」开关**无关**——不自动上传正是手动上传存在的理由；
     // 已经指向图床的图（src 是 http(s)）没有本地文件，也就没什么可传的。
-    const uploadIndex = target?.index
-    if (target && uploadIndex != null && local && imagePipeline(getSettings()).upload !== 'off') {
+    if (actions && local && imagePipeline(getSettings()).upload !== 'off') {
       items.push({
         separatorBefore: true,
         label: t('imageUpload'),
         // 上传会回写正文里的图片地址，属于改文档
         mutates: true,
-        run: () => void uploadImageAt(target.block, uploadIndex, local),
+        run: () => void actions.upload(local),
       })
+    }
+    // 菜单可能跨过一次重开，结构命令只接受 id，需要在这里额外核对块对象。
+    if (target) {
+      for (const item of items) {
+        if (!item.mutates || !item.run) continue
+        const run = item.run
+        item.run = () => {
+          if (editor.getSession().blocks.includes(target.block)) run()
+        }
+      }
     }
     return items
   }
@@ -312,105 +223,7 @@ export function createImageController({ editor }: {
     )
   }
 
-  const MAX_IMAGE_BYTES = 15 * 1024 * 1024
-
-  /**
-   * 图片字节 → 落盘 / 上传 → 返回可直接写进 `]()` 的 src。
-   *
-   * 走法由 core 的 imagePipeline() 裁决（要不要复制 × 要不要上传两根轴），
-   * 动作由 imageInsert 的 runImageIngest() 执行；这里只做三件事：
-   * 拿字节、查会话内去重、把结果写进正文并出提示。
-   * 插入（粘贴/拖入）与「替换图片」共用这一条链路。
-   */
-  async function persistImageBytes(name: string, file: File): Promise<string | null> {
-    if (file.size > MAX_IMAGE_BYTES) {
-      showToast(t('imageTooLarge'))
-      return null
-    }
-    if (detectEnv() !== 'shell' || !editor.getSession().source) {
-      showToast(t('imageNeedFile'))
-      return null
-    }
-    const bytes = await file.arrayBuffer()
-    const plan = imagePipeline(getSettings())
-    // 同一张图在本会话内粘 N 次只占一份磁盘 / 只传一次；换了走法（改目录、改上传）
-    // 就是另一回事，键里带着管线，见 imageDedupKey。
-    const key = imageDedupKey(await imageContentHash(bytes), plan)
-    const existing = findDedupImage(key)
-    if (existing) return existing
-
-    const docPath = editor.getSession().source!.path
-    const base64 = fileToBase64(bytes)
-    const res = await runImageIngest(plan, name, base64, {
-      copy: (n, b64) => saveImage(docPath, n, b64, expandImageDir(plan.copyDir, docStem(docPath)) ?? 'images'),
-      stage: stageImage,
-      upload: tryUpload,
-      discard: discardStagedImage,
-    })
-    // 上传失败：正文落在哪儿就说哪儿（留副本 / 兜底补了一份），顺带把原因交代给用户
-    if (!res.uploaded && res.error) {
-      showToast(t('imageUploadKeptLocal', { path: res.src, error: res.error }))
-    } else if (res.uploaded && !res.copied) {
-      showToast(t('imageUploadedRemote'))
-    }
-    rememberImage(key, res.src)
-    return res.src
-  }
-
-  /** 上传中占位的 token：正文里唯一即可，无需可解码。 */
-  let uploadTokenSeq = 0
-  function nextUploadToken(): string {
-    uploadTokenSeq += 1
-    return `${IMAGE_PENDING_SCHEME}pending-${Date.now().toString(36)}-${uploadTokenSeq}`
-  }
-
-  /**
-   * 粘贴/拖入/选文件的统一入口。先落一个占位图语法（`![](lector-upload://…)`），
-   * 异步管线（落盘 + 可能的图床上传，慢网络下要数秒）跑完再把 token 换成最终 src——
-   * 期间正文立刻有「粘上了」的反馈。
-   *
-   * 占位本身就是合法 markdown，期间保存进文件也无碍：管线完成后会被替换，再存一次
-   * 即是最终内容；用户中途关掉，落盘的副本也仍在磁盘上（管线语义不丢图）。
-   */
-  async function ingestImageFile(file: File, name: string | null, insertRef?: ImageInsertRef | null) {
-    if (!name) return
-    // 同步可判的失败在占位之前挡掉（与 persistImageBytes 的前置检查同一组），
-    // 别让占位闪一下又消失
-    if (file.size > MAX_IMAGE_BYTES) {
-      showToast(t('imageTooLarge'))
-      return
-    }
-    if (detectEnv() !== 'shell' || !editor.getSession().source) {
-      showToast(t('imageNeedFile'))
-      return
-    }
-    const token = nextUploadToken()
-    insertImage(insertRef, imageMarkdown(token))
-    try {
-      const src = await persistImageBytes(name, file)
-      if (src == null) {
-        // 前置检查过了还拿到 null：环境中途变了（如文件被关掉），撤掉占位
-        editor.replaceInDocument(imageMarkdown(token), '')
-        return
-      }
-      // 空格编码与 imageMarkdown 同款；token 没命中（用户趁异步删了占位）就放弃回写
-      editor.replaceInDocument(token, src.replace(/ /g, '%20'))
-    } catch (err) {
-      editor.replaceInDocument(imageMarkdown(token), '')
-      showToast(`${t('imageFailed')}：${String(err)}`)
-    }
-  }
-
-  /** 按拖放/粘贴落点插图：光标处、某块之后、或文末。 */
-  function insertImage(insertRef: ImageInsertRef | null | undefined, md: string) {
-    if (insertRef?.type === 'afterBlock') {
-      editor.operations.insertAfterBlock(insertRef.blockId, md)
-      return
-    }
-    editor.insertImageMarkdownAtCaret(md)
-  }
-
-  return { imageMenuItems, mountImageActions, ingestImageFile, pickAndInsert }
+  return { imageMenuItems, mountImageActions, ...insertion }
 }
 
 export type ImageController = ReturnType<typeof createImageController>

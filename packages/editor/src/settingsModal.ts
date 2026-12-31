@@ -29,7 +29,7 @@ import { mountAppearance } from './themeGallery.ts'
 import { shortcutGroups } from './shortcutsPanel.ts'
 import { t } from './i18n.ts'
 import { prepareDialog, trapDialogFocus } from './dialog.ts'
-import { splitUploadCommand } from './imageInsert.ts'
+import { splitUploadCommand } from './imageUpload.ts'
 import { parseMermaidConfig } from './mermaid.ts'
 import { appInfoFor, resolvedAppName } from './appInfo.ts'
 import {

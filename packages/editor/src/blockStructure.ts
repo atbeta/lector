@@ -199,15 +199,17 @@ export function createBlockStructure({
   }
 
   /** 图片占位还会异步换成实际地址，不能把临时地址当成可重放的原文。 */
-  function insertImage(at: number, md: string): void {
+  function insertImage(at: number, md: string): string {
     const previous = session.blocks[at - 1]
     const offset = previous?.end ?? 0
     const items: BlockView[] = []
     if (previous && !isWhitespaceGap(previous)) items.push(make('unknown', offset, '\n\n'))
-    items.push(make('paragraph', offset, md))
+    const image = make('paragraph', offset, md)
+    items.push(image)
     insert(at, items)
     markDirty()
     void render()
+    return image.id
   }
 
   function appendImageParagraph(md: string): void {
@@ -220,12 +222,12 @@ export function createBlockStructure({
     } else insertImage(session.blocks.length, md)
   }
 
-  function insertAfterBlock(id: string, md: string): void {
+  function insertAfterBlock(id: string, md: string): string | void {
     if (!blocksMounted()) return insertImageMarkdownAtCaret(md)
     if (!prepare()) return
     const i = session.blocks.findIndex(b => b.id === id)
     if (i < 0) return insertImageMarkdownAtCaret(md)
-    insertImage(i + 1, md)
+    return insertImage(i + 1, md)
   }
 
   return {

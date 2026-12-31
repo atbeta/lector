@@ -609,6 +609,165 @@ for (const stale of [false, true]) {
   })
 }
 
+await verify('图片缓存按会话隔离，同路径重开或换目录都重新落盘', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files } = window.__it
+    const { createImageController } = await import('/src/imageController.ts')
+    const paths = []
+    const images = createImageController({ editor, io: {
+      detectEnv: () => 'shell',
+      async saveImage(path) {
+        paths.push(path)
+        return { relative_path: 'images/' + paths.length + '.png', abs_path: null }
+      },
+    } })
+    const file = new File(['a'], 'test.png')
+    const texts = []
+    for (const path of ['/one/a.md', '/one/a.md', '/two/b.md']) {
+      files.loadSession(path, 'text')
+      await images.ingestImageFile(file, file.name)
+      await images.ingestImageFile(file, file.name)
+      texts.push(editor.allRawText())
+    }
+    return [paths, texts]
+  })
+  assert.deepEqual(result, [['/one/a.md', '/one/a.md', '/two/b.md'],
+    [1, 2, 3].map(n => 'text\n\n![](images/' + n + '.png)\n\n![](images/' + n + '.png)')])
+})
+
+await verify('读取图片时换文档，不能向新文档目录落盘', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files } = window.__it
+    const { createImageController } = await import('/src/imageController.ts')
+    const calls = []
+    const images = createImageController({ editor, io: {
+      detectEnv: () => 'shell',
+      async saveImage(path) {
+        calls.push(path)
+        return { relative_path: 'images/test.png', abs_path: null }
+      },
+    } })
+    files.loadSession('/one/a.md', 'one')
+    const pending = images.ingestImageFile(new File(['a'], 'a.png'), 'a.png')
+    files.loadSession('/two/b.md', 'two')
+    await pending
+    return [calls, editor.allRawText(), editor.file.state().revision]
+  })
+  assert.deepEqual(result, [[], 'two', 0])
+})
+
+await verify('同路径重开带占位的原文，旧图片任务不替换新会话里的同名占位', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files } = window.__it
+    const { createImageController } = await import('/src/imageController.ts')
+    const path = '/review/photo.md'
+    let before
+    const images = createImageController({ editor, io: {
+      detectEnv: () => 'shell',
+      async saveImage() {
+        before = editor.allRawText()
+        files.loadSession(path, before)
+        return { relative_path: 'images/test.png', abs_path: null }
+      },
+    } })
+    files.loadSession(path, 'one')
+    await images.ingestImageFile(new File(['a'], 'a.png'), 'a.png')
+    return [before.includes('lector-upload://'), editor.allRawText() === before, editor.file.state().revision]
+  })
+  assert.deepEqual(result, [true, true, 0])
+})
+
+await verify('选图对话框跨会话返回，复用的块 id 不接收旧图片', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files } = window.__it
+    const { createImageController } = await import('/src/imageController.ts')
+    const path = '/review/photo.md'
+    const images = createImageController({ editor, io: {
+      detectEnv: () => 'shell',
+      async pickImageFiles() {
+        files.loadSession(path, 'two')
+        return [new File(['a'], 'a.png')]
+      },
+      async saveImage() { return { relative_path: 'images/test.png', abs_path: null } },
+    } })
+    files.loadSession(path, 'one')
+    await images.pickAndInsert({ type: 'afterBlock', blockId: editor.getSession().blocks[0].id })
+    return [editor.allRawText(), editor.file.state().revision]
+  })
+  assert.deepEqual(result, ['two', 0])
+})
+
+await verify('图片落盘期间切到源码档并继续输入，最终地址跟随占位，保留编码', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files, setMode } = window.__it
+    const { createImageController } = await import('/src/imageController.ts')
+    const images = createImageController({ editor, io: {
+      detectEnv: () => 'shell',
+      async saveImage() {
+        await setMode('source')
+        editor.getCmView().dispatch({ changes: { from: 0, insert: 'new ' } })
+        return { relative_path: '图片 目录/a.png', abs_path: null }
+      },
+    } })
+    files.loadSession('/review/photo.md', '\uFEFFone\r\n\r\ntwo')
+    await images.ingestImageFile(new File(['a'], 'a.png'), 'a.png')
+    return editor.file.captureDraft()
+  })
+  assert.equal(result, '\uFEFFnew one\r\n\r\ntwo\r\n\r\n![](图片%20目录/a.png)')
+})
+
+await verify('批量拖图按原顺序插入块后，原生读取期间换文件则停止后续任务', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files } = window.__it
+    const { createImageController } = await import('/src/imageController.ts')
+    const reads = []
+    const images = createImageController({ editor, io: {
+      detectEnv: () => 'shell',
+      async readBytes(path) {
+        reads.push(path)
+        if (path === '/c.png') files.loadSession('/two.md', 'new')
+        return new TextEncoder().encode(path)
+      },
+      async saveImage(path, name) { return { relative_path: 'images/' + name, abs_path: null } },
+    } })
+    files.loadSession('/one.md', 'one\n\ntwo')
+    const ref = { type: 'afterBlock', blockId: editor.getSession().blocks[0].id }
+    await images.insertFiles(['/a.png', '/b.png'], ref)
+    const before = editor.allRawText()
+    await images.insertFiles(['/c.png', '/d.png'], ref)
+    return [before, reads, editor.allRawText(), editor.file.state().revision]
+  })
+  assert.deepEqual(result, [
+    'one\n\n![](images/a.png)\n\n![](images/b.png)\n\ntwo', ['/a.png', '/b.png', '/c.png'], 'new', 0,
+  ])
+})
+
+await verify('图片替换编码空格，保留描述和标题，撤销重做各通知一次', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files, setMode, contentEl } = window.__it
+    const { createImageController } = await import('/src/imageController.ts')
+    const { t } = await import('/src/i18n.ts')
+    const images = createImageController({ editor, io: {
+      detectEnv: () => 'shell',
+      async pickImageFiles() { return [new File(['a'], 'new.png')] },
+      async saveImage() { return { relative_path: 'my photos/new.png', abs_path: null } },
+    } })
+    files.loadSession('/one.md', '![old](a.png "title")')
+    await setMode('edit')
+    await editor.render()
+    const events = []
+    let done
+    const changed = new Promise(resolve => { done = resolve })
+    editor.file.onContentChange(() => { events.push(editor.allRawText()); done() })
+    const img = contentEl.querySelector('.block img')
+    images.imageMenuItems(img).find(item => item.label === t('imageReplace')).run()
+    await Promise.race([changed, new Promise(resolve => setTimeout(resolve, 2000))])
+    return [editor.undo(), editor.redo(), events]
+  })
+  const next = '![old](my%20photos/new.png "title")'
+  assert.deepEqual(result, [true, true, [next, '![old](a.png "title")', next]])
+})
+
 await verify('延迟插段快捷键不能落到复用同一块 id 的新文档', async page => {
   const result = await page.evaluate(async () => {
     const { editor, files, setMode, contentEl } = window.__it
