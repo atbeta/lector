@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { safeHref } from '../src/mdastHtml.ts'
+import { safeHref } from '../src/htmlSafety.ts'
 import { resolveImageSrc } from '../src/asset.ts'
 
 describe('链接协议白名单', () => {
@@ -17,6 +17,8 @@ describe('链接协议白名单', () => {
     expect(safeHref('data:text/html,x')).toBeNull()
     expect(safeHref('file:///etc/passwd')).toBeNull()
     expect(safeHref('vbscript:x')).toBeNull()
+    expect(safeHref('java\tscript:x')).toBeNull()
+    expect(safeHref('java\nscript:x')).toBeNull()
   })
 })
 
@@ -24,6 +26,12 @@ describe('图片 src 守卫', () => {
   test('拒绝 file: 与 blob:', () => {
     expect(resolveImageSrc('file:///tmp/a.png')).toBe('')
     expect(resolveImageSrc('blob:https://x/1')).toBe('')
+  })
+
+  test('解码后的相对路径不能切换协议', () => {
+    for (const src of ['other:x', 'file%3Afoo', 'other%0A%3Ax', '  blob:foo', '%20data%3Atext/html,x']) {
+      expect(resolveImageSrc(src), src).toBe('')
+    }
   })
 
   test('允许 https 与安全 data 图', () => {

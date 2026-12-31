@@ -34,6 +34,45 @@ async function check(name, raw, test) {
   }
 }
 
+const filtered = [
+  '图片 <img src=boundary-wide.svg width=120/>',
+  '<img src="boundary-wide.svg" style="display:none">',
+  '价格 $5 - $10，见 [示例][k]',
+  '[k]: https://example.com/?a=1&b=2',
+].join('\n\n')
+await check('原生图片按白名单渲染，引用地址和货币保持原意', filtered, async page => {
+  const preview = page.locator('#content .preview')
+  assert.equal(await preview.locator('img').count(), 1)
+  assert.equal(await preview.locator('img[data-html-img]').getAttribute('width'), '120')
+  assert.match(await preview.locator('.preform').first().textContent(), /style="display:none"/)
+  assert.equal(await preview.locator('a').getAttribute('href'), 'https://example.com/?a=1&b=2')
+  assert.ok((await preview.allTextContents()).join('').includes('价格 $5 - $10'))
+})
+
+const copySource = '甲\n乙 **丙\n丁** 戊\n己  \n尾\n\n~~~\nline1\nline2\n~~~'
+await check('剪贴板只展开可见软换行，保留硬换行、代码和原始预览', copySource, async (page, settings) => {
+  const copy = () => page.evaluate(async () => {
+    const { htmlForClipboard } = await import('/src/clipboardHtml.ts')
+    const root = document.querySelector('#content')
+    const before = root.innerHTML
+    const fragment = document.createElement('template')
+    fragment.innerHTML = htmlForClipboard(root)
+    const p = fragment.content.querySelector('.preview p')
+    const pre = fragment.content.querySelector('.preview pre')
+    return {
+      unchanged: before === root.innerHTML,
+      paragraph: p.innerHTML,
+      code: pre.querySelector('code').textContent,
+      codeBreaks: pre.querySelectorAll('br').length,
+    }
+  })
+  await settings({ preserveSoftBreaksReading: true })
+  const expected = { unchanged: true, code: 'line1\nline2', codeBreaks: 0 }
+  assert.deepEqual(await copy(), { ...expected, paragraph: '甲<br>乙 <strong>丙<br>丁</strong> 戊<br>己<br>尾' })
+  await settings({ preserveSoftBreaksReading: false })
+  assert.deepEqual(await copy(), { ...expected, paragraph: '甲\n乙 <strong>丙\n丁</strong> 戊\n己<br>尾' })
+})
+
 const raw = '==mark== :smile: $x^2$\n\n![demo](test.png)\n\nedit me'
 await check('扩展开关双向更新，保留图片和 CSS 控制的预览', raw, async (page, settings) => {
   const p = page.locator('#content .preview p').first()

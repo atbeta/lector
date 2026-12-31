@@ -9,7 +9,7 @@ import { prepareDialog, trapDialogFocus } from './dialog.ts'
 import { mod } from './keys.ts'
 import { hideContextMenu, isContextMenuOpenFor, showContextMenu, type ContextMenuItem } from './contextMenu.ts'
 import { iconSvg } from './icons.ts'
-import { isNumericCell } from './mdastHtml.ts'
+import { isNumericCell } from './markdownBlocks.ts'
 import {
   addCol,
   addRow,

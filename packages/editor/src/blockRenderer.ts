@@ -1,7 +1,8 @@
 import { isWhitespaceGap, type BlockView } from '@lector/core'
 import type { DocumentSession } from './documentSession.ts'
 import type { ViewMode } from './viewMode.ts'
-import { renderBlockHtml, preRenderMath, setLinkDefinitions, addLinkDefinitions, mdastHasLinkReference } from './mdastHtml.ts'
+import { createMdastRenderer } from './mdastHtml.ts'
+import { mdastHasLinkReference } from './markdownReferences.ts'
 import { iconSvg } from './icons.ts'
 import { t } from './i18n.ts'
 import { decorateCodeBlock, teardownCodePreview, whenCodePreviewIdle } from './codePreview.ts'
@@ -26,6 +27,7 @@ interface BlockRenderHost {
 export function createBlockRenderer(host: BlockRenderHost) {
   const { contentEl, session, getViewMode, blocksMounted, mountFocused } = host
   const blocksEl = new Map<string, HTMLElement>()
+  const html = createMdastRenderer(host.settings)
   const lastPaint = createBlockPaintCache(() => session.focusedId, host.settings)
   let generation = 0
   // 窗口变化会改 #content 的外框。阅读列宽、字号只改根节点的样式，外框不动，
@@ -120,7 +122,7 @@ export function createBlockRenderer(host: BlockRenderHost) {
     if (!blocksMounted()) return
     paintFresh(paint)
     // 定义表变了只重画含引用的块。每片都重画全部已挂载块是 O(片数 × 块数)。
-    if (addLinkDefinitions(paint)) {
+    if (html.addLinkDefinitions(paint)) {
       for (const block of session.blocks) {
         if (block.id === session.focusedId || !lastPaint.has(block.id)) continue
         if (!mdastHasLinkReference(block.mdast)) continue
@@ -200,6 +202,7 @@ export function createBlockRenderer(host: BlockRenderHost) {
       const el = blocksEl.get(block.id)
       if (el) teardownCodePreview(el)
     }
+    html.reset()
     blocksEl.clear()
     lastPaint.clear()
     contentEl.classList.remove('blocks-cv')
@@ -214,10 +217,10 @@ export function createBlockRenderer(host: BlockRenderHost) {
     }
     // 小文档先预热公式，长文档只为实际进入视口的块渲染公式。
     const deferred = shells.deferring()
-    if (!deferred) await preRenderMath(session.blocks)
+    if (!deferred) await html.preRenderMath(session.blocks)
     if (!current()) return
     // 定义一变，只有引用它的预览需要重画，正在输入的 CM 不能被拆掉。
-    if (setLinkDefinitions(session.blocks)) {
+    if (html.setLinkDefinitions(session.blocks)) {
       for (const block of session.blocks) {
         if (block.kind !== 'pending' && block.id !== session.focusedId && block.raw.includes('[')) {
           lastPaint.delete(block.id)
@@ -272,7 +275,7 @@ export function createBlockRenderer(host: BlockRenderHost) {
     // 等待期间换表、改正文、切档或重新聚焦都不能让旧结果动 DOM。
     if (block.id !== session.focusedId && block.kind !== 'pending' && block.raw.includes('$')) {
       const mdast = block.mdast
-      void preRenderMath([block])?.then(() => {
+      void html.preRenderMath([block])?.then(() => {
         if (block.id === session.focusedId || findBlock(block.id) !== block ||
           block.mdast !== mdast || !lastPaint.has(block.id)) return
         lastPaint.delete(block.id)
@@ -421,7 +424,7 @@ export function createBlockRenderer(host: BlockRenderHost) {
     } else {
       const preview = document.createElement('div')
       preview.className = 'preview reading-prose'
-      preview.innerHTML = renderBlockHtml(block.mdast, block.raw)
+      preview.innerHTML = html.renderBlockHtml(block.mdast, block.raw)
       el.appendChild(preview)
       if (block.kind === 'code') decorateCodeBlock(preview, getViewMode)
     }
@@ -429,6 +432,7 @@ export function createBlockRenderer(host: BlockRenderHost) {
 
   function configure(settings: PreviewSettings): boolean {
     containStale = true
+    html.configure(settings)
     return lastPaint.configure(settings)
   }
 

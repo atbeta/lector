@@ -48,22 +48,29 @@ function safeDecode(s: string): string {
 
 /** 由 mdast 的 image url 产出最终 src。 */
 export function resolveImageSrc(raw: string): string {
-  if (!raw) return ''
-  if (/^(file:|blob:)/i.test(raw)) return ''
+  raw = raw.trim()
+  if (!raw || /[\x00-\x1f\x7f]/.test(raw)) return ''
   if (/^data:/i.test(raw)) return SAFE_DATA_RE.test(raw) ? raw : ''
   if (SAFE_ABS_RE.test(raw)) return raw
   // 先把相对路径解回原文再校验、拼接：markdown 里空格会被编码成 %20（见 imageMarkdown），
   // 带着 %20 拼进绝对路径后，协议层（convertFileSrc / URL）会**再编码一次**变成 %2520，
   // 壳解一次仍是 `%20` 字面量 → 文件找不到、图片不显示。
   // 放在 sanitizeRelative 之前也更安全：`%2e%2e` 这类编码穿越会先还原成 `..` 再被拒。
-  const safe = sanitizeRelative(safeDecode(raw))
+  const decoded = safeDecode(raw)
+  // 进入相对路径分支后，不再允许解码或 URL 规范化把路径变回带协议的地址。
+  if (/[\x00-\x1f\x7f]/.test(decoded) || /^[a-z][a-z0-9+.-]*:/i.test(decoded.trimStart())) return ''
+  const safe = sanitizeRelative(decoded)
   if (safe === null) return ''
   if (customResolver) {
     const custom = customResolver(safe, currentMdPath)
     if (custom != null) return custom
   }
   // dev：按 Vite 服务根解析（默认 public/ 或 /images/）
-  return new URL(safe, window.location.origin).href
+  try {
+    return new URL(safe, window.location.origin).href
+  } catch {
+    return ''
+  }
 }
 
 /**

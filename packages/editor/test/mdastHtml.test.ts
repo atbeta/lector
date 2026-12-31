@@ -2,12 +2,16 @@
 // 只测判据本身（渲染层的行为由 ui-verify 的表格断言兜住），
 // 重点是别把"日期/编号/带文字的格子"误判成数字。
 import { expect, test } from 'bun:test'
-import { addLinkDefinitions, isNumericCell, looksLikeMath, renderBlockHtml, setLinkDefinitions, setMarkHighlight, setMathEnabled } from '../src/mdastHtml.ts'
-import { setEmojiShortcodes } from '../src/emojiShortcode.ts'
+import { createMdastRenderer } from '../src/mdastHtml.ts'
+import { isNumericCell } from '../src/markdownBlocks.ts'
+import { looksLikeMath } from '../src/mathPreview.ts'
 import { parseBlocks } from '@lector/core'
 import { setAssetResolver } from '../src/asset.ts'
 
-function renderMd(md: string): string {
+const syntax = { math: true, markHighlight: true, emojiShortcodes: true }
+
+function renderMd(md: string, options: Partial<typeof syntax> = {}): string {
+  const { renderBlockHtml } = createMdastRenderer({ ...syntax, ...options })
   return parseBlocks(md)
     .map((b) => renderBlockHtml(b.mdast, b.raw))
     .join('')
@@ -45,8 +49,7 @@ test('looksLikeMath 把真公式判成数学', () => {
 
 test('脚注：引用与定义都能在预览里看到（不再隐身）', () => {
   const md = '正文引用[^1]和[^two]。\n\n[^1]: 第一条脚注。\n\n[^two]: 第二条脚注。\n'
-  const blocks = parseBlocks(md)
-  const html = blocks.map((b) => renderBlockHtml(b.mdast, b.raw)).join('')
+  const html = renderMd(md)
   // 引用 → 上标链接（不带方括号，GitHub 同款），指向定义锚点；id 供跳回
   expect(html).toContain('<sup class="footnote-ref" id="fnref-1"><a href="#fn-1">1</a></sup>')
   expect(html).toContain('<sup class="footnote-ref" id="fnref-two"><a href="#fn-two">two</a></sup>')
@@ -59,44 +62,27 @@ test('脚注：引用与定义都能在预览里看到（不再隐身）', () =>
 })
 
 test('==高亮==：默认渲染成 mark，关掉后原样显示两个等号', () => {
-  const blocks = parseBlocks('前文 ==重点== 后文')
-  const render = () => blocks.map((b) => renderBlockHtml(b.mdast, b.raw)).join('')
-  expect(render()).toContain('<mark class="html-mark">重点</mark>')
-  setMarkHighlight(false)
-  try {
-    const off = render()
-    expect(off).toContain('==重点==')
-    expect(off).not.toContain('<mark')
-  } finally {
-    setMarkHighlight(true)
-  }
+  const md = '前文 ==重点== 后文'
+  expect(renderMd(md)).toContain('<mark class="html-mark">重点</mark>')
+  const off = renderMd(md, { markHighlight: false })
+  expect(off).toContain('==重点==')
+  expect(off).not.toContain('<mark')
 })
 
 test('内联公式：默认渲染成 math，关掉后原样显示美元符号', () => {
-  const blocks = parseBlocks('公式 $x^2$ 与价格 $5')
-  const render = () => blocks.map((b) => renderBlockHtml(b.mdast, b.raw)).join('')
-  expect(render()).toContain('math-inline')
-  setMathEnabled(false)
-  try {
-    const off = render()
-    expect(off).toContain('$x^2$')
-    expect(off).not.toContain('math-inline')
-  } finally {
-    setMathEnabled(true)
-  }
+  const md = '公式 $x^2$ 与价格 $5'
+  expect(renderMd(md)).toContain('math-inline')
+  const off = renderMd(md, { math: false })
+  expect(off).toContain('$x^2$')
+  expect(off).not.toContain('math-inline')
 })
 
 test('HTML <mark>：无属性放行，关掉后露出标签源码', () => {
   const md = '前文 <mark>重点</mark> 后文'
   expect(renderMd(md)).toContain('<mark class="html-mark">重点</mark>')
-  setMarkHighlight(false)
-  try {
-    const off = renderMd(md)
-    expect(off).toContain('&lt;mark&gt;重点&lt;/mark&gt;')
-    expect(off).not.toContain('<mark class="html-mark">')
-  } finally {
-    setMarkHighlight(true)
-  }
+  const off = renderMd(md, { markHighlight: false })
+  expect(off).toContain('&lt;mark&gt;重点&lt;/mark&gt;')
+  expect(off).not.toContain('<mark class="html-mark">')
 })
 
 test('HTML <mark> 带属性：转义降级', () => {
@@ -153,14 +139,9 @@ test('GitHub emoji 短代码：预览换成字符，行内代码不展开', () =
   expect(renderMd('状态：:white_check_mark: :x:')).toContain('✅')
   expect(renderMd('`:smile:`')).toContain(':smile:')
   expect(renderMd('`:smile:`')).not.toContain('😄')
-  setEmojiShortcodes(false)
-  try {
-    const off = renderMd('基础：:smile:')
-    expect(off).toContain(':smile:')
-    expect(off).not.toContain('😄')
-  } finally {
-    setEmojiShortcodes(true)
-  }
+  const off = renderMd('基础：:smile:', { emojiShortcodes: false })
+  expect(off).toContain(':smile:')
+  expect(off).not.toContain('😄')
 })
 
 test('HTML <img> 危险属性/协议：转义降级', () => {
@@ -184,8 +165,7 @@ test('表格：GFM 对齐语法生效，未标注的列才回退数字右对齐'
     '| a | b | c | 1 | 10 |',
     '| e | f | g | 2 | 22 |',
   ].join('\n')
-  const blocks = parseBlocks(md)
-  const html = blocks.map((b) => renderBlockHtml(b.mdast, b.raw)).join('')
+  const html = renderMd(md)
   // 表头跟着列对齐
   expect(html).toContain('<th data-align="left">名称</th>')
   expect(html).toContain('<th data-align="center">居中</th>')
@@ -202,6 +182,7 @@ test('表格：GFM 对齐语法生效，未标注的列才回退数字右对齐'
 
 function renderWithDefinitions(md: string): string {
   const blocks = parseBlocks(md)
+  const { renderBlockHtml, setLinkDefinitions } = createMdastRenderer(syntax)
   setLinkDefinitions(blocks)
   return blocks.map((b) => renderBlockHtml(b.mdast, b.raw)).join('')
 }
@@ -231,19 +212,19 @@ test('重复定义首个生效；危险协议仍降级为纯文本', () => {
 
 test('分批追加定义与一次重建结果相同，重复 label 首个生效', () => {
   const blocks = parseBlocks('[a][k]\n\n[k]: https://first.com\n\n[k]: https://second.com\n')
-  setLinkDefinitions([])
+  const { renderBlockHtml, addLinkDefinitions, setLinkDefinitions } = createMdastRenderer(syntax)
   expect(addLinkDefinitions([blocks[0]!])).toBe(false)
   expect(addLinkDefinitions(blocks.slice(1, 3))).toBe(true)
   expect(addLinkDefinitions(blocks.slice(3))).toBe(false)
   const incremental = renderBlockHtml(blocks[0]!.mdast, blocks[0]!.raw)
-  setLinkDefinitions(blocks)
+  expect(setLinkDefinitions(blocks)).toBe(false)
   expect(renderBlockHtml(blocks[0]!.mdast, blocks[0]!.raw)).toBe(incremental)
   expect(incremental).toContain('https://first.com')
 })
 
 test('定义表缺条目时引用还原成源码', () => {
   const [para] = parseBlocks('[docs][d]\n\n[d]: https://a.com\n')
-  setLinkDefinitions([])
+  const { renderBlockHtml } = createMdastRenderer(syntax)
   expect(renderBlockHtml(para!.mdast, para!.raw)).toContain('[docs][d]')
 })
 
@@ -264,6 +245,7 @@ test('四空格缩进的附录按标题和表格渲染，不再整段变成代�
     '    | UCD | 团队 |',
     '',
   ].join('\n')
+  const { renderBlockHtml } = createMdastRenderer(syntax)
   const html = parseBlocks(md)
     .filter((b) => !(b.kind === 'unknown' && b.raw.trim() === ''))
     .map((b) => renderBlockHtml(b.mdast, b.raw))
@@ -278,7 +260,7 @@ test('四空格缩进的附录按标题和表格渲染，不再整段变成代�
 
 test('setLinkDefinitions 只在定义有变时报告变化', () => {
   const blocks = parseBlocks('[a][k]\n\n[k]: https://a.com\n')
-  setLinkDefinitions([])
+  const { setLinkDefinitions } = createMdastRenderer(syntax)
   expect(setLinkDefinitions(blocks)).toBe(true)
   expect(setLinkDefinitions(blocks)).toBe(false)
   expect(setLinkDefinitions(parseBlocks('[a][k]\n\n[k]: https://b.com\n'))).toBe(true)
@@ -371,4 +353,60 @@ test('非标准 Alert 形态保持普通引用块（不误判）', () => {
   const unknown = renderMd('> [!CUSTOM]\n> 未知类型')
   expect(unknown).not.toContain('callout')
   expect(unknown).toContain('[!CUSTOM]')
+})
+
+test('货币区间保留美元符号，关闭公式也不加载 KaTeX', () => {
+  expect(renderMd('价格 $5 - $10')).toBe('<p>价格 $5 - $10</p>')
+  const renderer = createMdastRenderer({ ...syntax, math: false })
+  const blocks = parseBlocks('公式 $x$\n\n$$\nx < y\n$$')
+  expect(renderer.preRenderMath(blocks)).toBeUndefined()
+  const html = blocks.map(b => renderer.renderBlockHtml(b.mdast, b.raw)).join('')
+  expect(html).toContain('公式 $x$')
+  expect(html).toContain('math-raw">$$x &lt; y$$')
+})
+
+test('两个预览的语法偏好和定义互不影响，重置只清本篇定义', () => {
+  const first = createMdastRenderer(syntax)
+  const second = createMdastRenderer(syntax)
+  const blocks = parseBlocks('==a== :smile: $x$ [docs][k]\n\n[k]: https://a.cn')
+  const paragraph = blocks[0]!
+  const render = (renderer: typeof first) => renderer.renderBlockHtml(paragraph.mdast, paragraph.raw)
+  first.setLinkDefinitions(blocks)
+  second.setLinkDefinitions(parseBlocks('[k]: https://b.cn'))
+  second.configure({ markHighlight: false, math: false, emojiShortcodes: false })
+  expect(render(first)).toContain('<mark class="html-mark">a</mark> 😄 <span class="math math-inline">x</span>')
+  expect(render(first)).toContain('href="https://a.cn"')
+  expect(render(second)).toContain('==a== :smile: $x$ <a href="https://b.cn">docs</a>')
+  second.reset()
+  expect(render(second)).toContain('==a== :smile: $x$ [docs][k]')
+  expect(render(first)).toContain('href="https://a.cn"')
+})
+
+test('增量追加后清空定义会触发重绘，保留各种引用原文', () => {
+  const renderer = createMdastRenderer(syntax)
+  const blocks = parseBlocks('[one][d] ![pic][d] [d][] [d]\n\n[d]: https://x.com\n')
+  const render = () => renderer.renderBlockHtml(blocks[0]!.mdast, blocks[0]!.raw)
+  expect(renderer.addLinkDefinitions(blocks)).toBe(true)
+  expect(render()).toContain('<img src="https://x.com"')
+  expect(renderer.setLinkDefinitions([])).toBe(true)
+  expect(render()).toBe('<p>[one][d] ![pic][d] [d][] [d]</p>')
+  expect(renderer.setLinkDefinitions([])).toBe(false)
+})
+
+test('多根按顺序渲染，未知内容与空根安全回退', () => {
+  const { renderBlockHtml } = createMdastRenderer(syntax)
+  const heading = { type: 'heading', depth: 9, children: [{ type: 'text', value: 'A&B' }] }
+  const roots = [heading, { type: 'unknown', value: '<img>' }]
+  expect(renderBlockHtml(roots, '')).toBe('<h6>A&amp;B</h6><div class="preform">&lt;img&gt;</div>')
+  expect(renderBlockHtml([], '<raw>')).toBe('<div class="preform unknown">&lt;raw&gt;</div>')
+})
+
+test('折叠块标题与正文共用行内标签配对和 Markdown 过滤', () => {
+  const raw = '<details open>\n<summary>A <kbd>**K**</kbd></summary>\n\ntext <u>x</u>\n</details>'
+  const html = renderMd(raw)
+  expect(html).toContain('<details class="html-details" open>')
+  expect(html).toContain('<summary>A <kbd class="html-kbd"><strong>K</strong></kbd></summary>')
+  expect(html).toContain('<p>text <u class="html-u">x</u></p>')
+  expect(renderMd(raw.replace('details open', 'details class="x"'))).not.toContain('<details')
+  expect(renderMd('A <kbd><u>x</u> B')).toContain('<code>&lt;kbd&gt;</code><u class="html-u">x</u>')
 })

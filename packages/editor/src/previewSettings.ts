@@ -1,7 +1,6 @@
 import type { PreviewSettings } from './blockPaint.ts'
 import { getSettings, notify } from './settings.ts'
 import { mermaidRenderSignature } from './mermaid.ts'
-import { setMarkHighlight, setMathEnabled } from './mdastHtml.ts'
 import { setEmojiShortcodes } from './emojiShortcode.ts'
 
 export function previewSettings(): PreviewSettings {
@@ -14,13 +13,8 @@ export function bindPreviewSettings(refresh: (settings: PreviewSettings) => void
   let current = previewSettings()
   let timer: number | undefined
 
-  function applySyntax(s: PreviewSettings) {
-    setMarkHighlight(s.markHighlight)
-    setMathEnabled(s.math)
-    setEmojiShortcodes(s.emojiShortcodes)
-  }
-
-  applySyntax(current)
+  // 大纲也展示短代码，正文则直接使用传给渲染器的设置快照。
+  setEmojiShortcodes(current.emojiShortcodes)
   const off = notify(() => {
     const next = previewSettings()
     const syntaxChanged = next.markHighlight !== current.markHighlight || next.math !== current.math ||
@@ -28,7 +22,7 @@ export function bindPreviewSettings(refresh: (settings: PreviewSettings) => void
     // 用户可能正在输入图表配置。只延迟图表，切换行内语法要当场生效。
     if (syntaxChanged) {
       current = { ...next, mermaid: current.mermaid }
-      applySyntax(current)
+      setEmojiShortcodes(current.emojiShortcodes)
       refresh(current)
     }
     window.clearTimeout(timer)

@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test'
-import { renderBlockHtml } from '../src/mdastHtml.ts'
+import { createMdastRenderer } from '../src/mdastHtml.ts'
+
+const { renderBlockHtml } = createMdastRenderer({ math: true, markHighlight: true, emojiShortcodes: true })
 
 describe('frontmatter 预览', () => {
   const yaml = (value: string) => ({ type: 'yaml', value })
@@ -34,6 +36,13 @@ describe('frontmatter 预览', () => {
   test('值里的危险协议不生成链接', () => {
     const html = renderBlockHtml(yaml('src: "[x](javascript:alert(1))"'), 'x')
     expect(html).not.toContain('javascript:')
+  })
+
+  test('链接属性只转义一次，代码里的链接保持字面值', () => {
+    const value = 'src: [<A>](https://x.com/?a=1&b=2) `[B](https://b.com)`'
+    const html = renderBlockHtml(yaml(value), 'x')
+    expect(html).toContain('<a href="https://x.com/?a=1&amp;b=2">&lt;A&gt;</a>')
+    expect(html).toContain('<code>[B](https://b.com)</code>')
   })
 
   test('内容转义，不执行 HTML', () => {

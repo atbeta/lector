@@ -7,7 +7,7 @@ import { fieldWritable, textBox } from './documentMenuTarget.ts'
 import { copyText, showToast } from './feedback.ts'
 import { t } from './i18n.ts'
 import { classifyHref, openHref } from './linkOpen.ts'
-import { htmlForClipboard } from './mdastHtml.ts'
+import { htmlForClipboard } from './clipboardHtml.ts'
 import { getSettings, setSettings } from './settings.ts'
 
 export interface MenuCommandHost {

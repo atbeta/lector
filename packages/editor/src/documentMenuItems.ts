@@ -4,7 +4,7 @@ import type { MenuCommands, TextCommand } from './documentMenuCommands.ts'
 import type { DocumentMenuTarget } from './documentMenuTarget.ts'
 import { t, type MessageKey } from './i18n.ts'
 import { mod, modShift } from './keys.ts'
-import { safeHref } from './mdastHtml.ts'
+import { safeHref } from './htmlSafety.ts'
 import { withSelectionActions } from './menuTarget.ts'
 
 type Options = Pick<ContextMenuItem, 'separatorBefore' | 'hint' | 'danger' | 'disabled'>
