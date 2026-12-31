@@ -16,9 +16,8 @@ export interface OffscreenShellHost {
   blockAt(index: number): BlockView | undefined
   findBlock(id: string): BlockView | undefined
   cache: BlockPaintCache
-  /** 切档后卸掉已经画过的代码预览，避免占位块上留着旧的高亮节点。 */
-  teardownPreview(el: HTMLElement): void
-  applyMeta(el: HTMLElement, block: BlockView): void
+  isFocused(block: BlockView): boolean
+  prepareShell(el: HTMLElement, block: BlockView): void
   paintBlock(block: BlockView): void
   /** 占位全部挂完后刷新大纲。 */
   onShellsDone(): void
@@ -43,18 +42,28 @@ export function estimateBlockEm(block: { kind: string; raw: string }): number {
 export function createOffscreenShells(host: OffscreenShellHost) {
   /** 用户还在滚动时，解析和挂占位多让一拍。 */
   let scrollIdleAt = 0
-  // 挂 document 捕获阶段，不挂 host.contentEl：
-  //  - 断言（refactor-verify）要求 #content 上只留顶栏状态这一个滚动监听；
-  //  - 大文件档的滚动发生在 CM 的 scrollDOM 里，#content 自己不滚，
-  //    挂在它身上等于这个节流整个失灵（滚动时该让的一拍不让，占位照挂）。
-  // 捕获阶段能同时覆盖两种容器：滚动事件不冒泡，但捕获先于目标触发。
-  document.addEventListener(
-    'scroll',
-    () => {
-      scrollIdleAt = performance.now() + 140
-    },
-    { capture: true, passive: true },
-  )
+  let listening = false
+  let mountTimer = 0
+  let drainFrame = 0
+  const doc = host.contentEl.ownerDocument
+
+  function onScroll(event: Event) {
+    if (event.target === host.contentEl) scrollIdleAt = performance.now() + 140
+  }
+
+  // 捕获阶段监听，避免同一容器额外绑定滚动处理器。重复挂载复用同一回调。
+  function start() {
+    cancelMount()
+    if (listening) return
+    listening = true
+    doc.addEventListener('scroll', onScroll, { capture: true, passive: true })
+  }
+
+  function cancelMount() {
+    window.clearTimeout(mountTimer)
+    mountTimer = 0
+  }
+
   let paintObserver: IntersectionObserver | null = null
   const shellQueue: HTMLElement[] = []
   const shelled = new WeakSet<HTMLElement>()
@@ -72,6 +81,12 @@ export function createOffscreenShells(host: OffscreenShellHost) {
   }
 
   function reset(): void {
+    cancelMount()
+    if (listening) doc.removeEventListener('scroll', onScroll, true)
+    listening = false
+    scrollIdleAt = 0
+    cancelAnimationFrame(drainFrame)
+    drainFrame = 0
     paintObserver?.disconnect()
     paintObserver = null
     shellQueue.length = 0
@@ -87,7 +102,7 @@ export function createOffscreenShells(host: OffscreenShellHost) {
           for (const entry of entries) {
             if (entry.isIntersecting) shellQueue.push(entry.target as HTMLElement)
           }
-          drainVisible()
+          if (!drainFrame) drainVisible()
         },
         { root: host.contentEl, rootMargin: '60% 0px 140% 0px' },
       )
@@ -109,14 +124,18 @@ export function createOffscreenShells(host: OffscreenShellHost) {
         continue
       }
       host.paintBlock(block)
-      paintObserver?.unobserve(el)
     }
-    if (shellQueue.length > 0) requestAnimationFrame(drainVisible)
+    if (shellQueue.length > 0) {
+      drainFrame = requestAnimationFrame(() => {
+        drainFrame = 0
+        drainVisible()
+      })
+    }
   }
 
   /** 这块改画真预览了，卸掉占位标记，避免观察者再画一次。 */
   function release(el: HTMLElement): void {
-    shelled.delete(el)
+    if (!shelled.delete(el)) return
     paintObserver?.unobserve(el)
   }
 
@@ -129,19 +148,22 @@ export function createOffscreenShells(host: OffscreenShellHost) {
    * 屏外块先占位。已经画对的跳过；切档后表面变了的，卸掉旧预览，滚到再画。
    */
   function queue(el: HTMLElement, block: BlockView): void {
-    if (block.kind === 'pending' || isWhitespaceGap(block)) return
-    if (host.cache.isCurrent(block)) return
-    if (host.cache.has(block.id)) {
-      host.cache.delete(block.id)
-      host.teardownPreview(el)
-      el.replaceChildren()
-      shelled.delete(el)
+    if (block.kind === 'pending') return
+    if (isWhitespaceGap(block)) {
+      if (!el.classList.contains('gap')) host.paintBlock(block)
+      return
     }
-    if (shelled.has(el)) {
+    if (host.cache.isCurrent(block)) return
+    if (host.isFocused(block)) {
+      host.paintBlock(block)
+      return
+    }
+    host.cache.delete(block.id)
+    if (shelled.has(el) && el.dataset.kind === block.kind) {
       ensureObserver().observe(el)
       return
     }
-    host.applyMeta(el, block)
+    host.prepareShell(el, block)
     const em = estimateBlockEm(block)
     el.style.containIntrinsicSize = `auto ${em}em`
     el.style.minHeight = `${em}em`
@@ -170,7 +192,7 @@ export function createOffscreenShells(host: OffscreenShellHost) {
 
   function allBlocksConnected(desired: HTMLElement[]): boolean {
     if (desired.length === 0) return true
-    return desired[0]!.isConnected && desired[desired.length - 1]!.isConnected
+    return desired[desired.length - 1]!.parentNode === host.contentEl
   }
 
   /** 用 offsetTop 二分，找到滚动位置附近的块。元素都已经挂上时才用。 */
@@ -189,22 +211,17 @@ export function createOffscreenShells(host: OffscreenShellHost) {
   }
 
   /** 长文优先画视口附近的块，其余留给占位队列。 */
-  function paintViewport(desired: HTMLElement[], pendingEl: HTMLElement | null): void {
+  function paintViewport(desired: HTMLElement[], alive: () => boolean): void {
     const start = allBlocksConnected(desired) ? indexNearScroll(desired, host.contentEl.scrollTop) : 0
     const limit = host.contentEl.scrollTop + Math.max(host.contentEl.clientHeight, 640) * 3
     let cursor = Math.max(0, start - 2)
     let painted = 0
-    for (; cursor < desired.length && painted < 180; cursor++) {
+    for (; cursor < desired.length && painted < 180 && alive(); cursor++) {
       const el = desired[cursor]!
-      if (!el.isConnected) {
-        host.contentEl.insertBefore(el, pendingEl?.parentNode === host.contentEl ? pendingEl : null)
-      }
+      if (el.parentNode !== host.contentEl) host.contentEl.appendChild(el)
       host.paintBlock(host.blockAt(cursor)!)
       painted++
-      if (painted >= 8 && el.offsetTop > limit) {
-        cursor++
-        break
-      }
+      if (painted >= 8 && el.offsetTop > limit) break
     }
   }
 
@@ -212,40 +229,35 @@ export function createOffscreenShells(host: OffscreenShellHost) {
   function mountRest(desired: HTMLElement[], alive: () => boolean, onDone: () => void): void {
     let cursor = 0
     const step = () => {
-      if (!alive()) {
-        onDone()
-        return
-      }
+      mountTimer = 0
+      if (!alive()) return
       // 滚动时别往下挂占位，阅读这一帧优先。
       if (performance.now() < scrollIdleAt) {
-        window.setTimeout(step, 80)
+        mountTimer = window.setTimeout(step, 80)
         return
       }
       const end = Math.min(cursor + SHELL_BATCH, desired.length)
       const frag = document.createDocumentFragment()
-      const fresh: HTMLElement[] = []
       for (let i = cursor; i < end; i++) {
         const el = desired[i]!
-        if (!el.isConnected) {
-          frag.appendChild(el)
-          fresh.push(el)
-        }
+        if (el.parentNode !== host.contentEl) frag.appendChild(el)
       }
-      if (fresh.length > 0) host.contentEl.appendChild(frag)
+      if (frag.hasChildNodes()) host.contentEl.appendChild(frag)
       for (let i = cursor; i < end; i++) {
         const block = host.blockAt(i)
         const el = desired[i]
         if (block && el) queue(el, block)
+        if (!alive()) return
       }
       cursor = end
-      if (cursor < desired.length) window.setTimeout(step, 16)
+      if (cursor < desired.length) mountTimer = window.setTimeout(step, 16)
       else {
         host.onShellsDone()
         onDone()
       }
     }
-    window.setTimeout(step, 16)
+    mountTimer = window.setTimeout(step, 16)
   }
 
-  return { deferring, yieldDelay, reset, release, has, queue, drawThisBatch, paintViewport, mountRest }
+  return { start, deferring, yieldDelay, reset, release, has, queue, drawThisBatch, paintViewport, mountRest }
 }

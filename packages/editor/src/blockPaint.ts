@@ -61,8 +61,12 @@ export function createBlockPaintCache(focusedId: () => string | null, initial: P
       return true
     },
     remember(block: BlockView) {
-      painted.set(block.id, snapshot(block))
+      const paint = snapshot(block)
+      painted.set(block.id, paint)
+      return paint
     },
+    // 同一块可能在异步结果返回前重画过，旧回调不能再让新预览失效。
+    owns: (id: string, paint: BlockPaint) => painted.get(id) === paint,
     has: (id: string) => painted.has(id),
     delete: (id: string) => painted.delete(id),
     clear: () => painted.clear(),

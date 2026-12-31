@@ -77,3 +77,18 @@ test('纸面变化只刷新图表，解析中占位不读正文', () => {
     expect(sameBlockPaint(snap({ kind, raw }), snap({ kind, raw, settings: dark }))).toBe(expected)
   }
 })
+
+test('相同内容再次绘制、删除或清空后，旧的异步补画凭据失效', () => {
+  const block = parseBlocks('$x$')[0]!
+  const cache = createBlockPaintCache(() => null, settings)
+  const first = cache.remember(block)
+  expect(cache.owns(block.id, first)).toBe(true)
+  const second = cache.remember(block)
+  expect(cache.owns(block.id, first)).toBe(false)
+  expect(cache.owns(block.id, second)).toBe(true)
+  cache.delete(block.id)
+  expect(cache.owns(block.id, second)).toBe(false)
+  const third = cache.remember(block)
+  cache.clear()
+  expect(cache.owns(block.id, third)).toBe(false)
+})

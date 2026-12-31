@@ -25,3 +25,33 @@ export function scrollAnchorDelta(box: ScrollAnchorBox): number {
 export function shouldAdjustScrollAnchor(supportsOverflowAnchor: boolean): boolean {
   return !supportsOverflowAnchor
 }
+
+/** 占位还在时记录高度。只在整块处于视口上方时才需要强制布局和补偿。 */
+export function createScrollAnchor(
+  contentEl: HTMLElement,
+  native = globalThis.CSS?.supports?.('overflow-anchor', 'auto') ?? false,
+) {
+  return function capture(el: HTMLElement): (() => void) | undefined {
+    const before = el.getBoundingClientRect()
+    const viewportTop = contentEl.getBoundingClientRect().top
+    if (before.bottom > viewportTop + 1) return
+
+    return () => {
+      // content-visibility 跳过布局时仍会读到估高，先强制测量再记住实际高度。
+      const visibility = el.style.contentVisibility
+      el.style.contentVisibility = 'visible'
+      const newHeight = el.getBoundingClientRect().height
+      el.style.contentVisibility = visibility
+      if (newHeight > 0) el.style.containIntrinsicSize = `auto ${newHeight}px`
+      if (!shouldAdjustScrollAnchor(native)) return
+      const delta = scrollAnchorDelta({
+        blockTop: before.top,
+        blockBottom: before.bottom,
+        viewportTop,
+        oldHeight: before.height,
+        newHeight,
+      })
+      if (delta !== 0) contentEl.scrollTop = Math.max(0, contentEl.scrollTop + delta)
+    }
+  }
+}
