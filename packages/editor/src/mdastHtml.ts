@@ -511,7 +511,7 @@ function renderInlineMarkdown(text: string): string {
 function listItems(list: Node): string {
   const items = (list.children ?? []).map((item: Node) => {
     const task = item.checked !== undefined && item.checked !== null
-    // 复选框不再是「只读装饰」：预览里点一下直接切换勾选（点击由 main.ts 拦下
+    // 预览里点一下直接切换勾选（点击由 documentClick.ts 拦下
     // 并改写源码，原生 toggle 被 preventDefault）。tabindex=-1：它是预览的一部分，
     // 不该进 Tab 序。checked 只反映初始渲染，真实状态永远以源码为准。
     const checkbox = task

@@ -175,8 +175,9 @@ export function resetUiZoom() {
   setSettings({ ...getSettings(), uiZoom: DEFAULT_SETTINGS.uiZoom })
 }
 
-export async function initSettings() {
+export async function initSettings(signal: AbortSignal) {
   const raw = await loadSettings().catch(() => null)
+  if (signal.aborted) return
   current = normalizeSettings(raw)
   applyTheme(current.theme)
   applyVars(current)
@@ -186,7 +187,6 @@ export async function initSettings() {
       // SVG 的颜色来自实际纸面。系统切换明暗时偏好值仍为 system，也要通知。
       listeners.forEach((fn) => fn(current))
     }
-  })
+  }, { signal })
   listeners.forEach((fn) => fn(current))
-  return current
 }

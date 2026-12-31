@@ -242,7 +242,7 @@ export function openSettingsModal(onClose?: () => void) {
   appearance.appendChild(row(t('theme'), themeSeg.root))
 
   // 界面语言。语言名用各自语言书写（中文 / English），不随界面语言翻译——
-  // 用户要在「看不懂的语言」里也能认出自己的语言。即时生效由 main.ts 的
+  // 用户要在「看不懂的语言」里也能认出自己的语言。即时生效由 editorLocale.ts 的
   // 设置通知完成；原生菜单只在启动时建，所以提示里说明要重启。
   const languageSeg = Segmented(
     getSettings().language,

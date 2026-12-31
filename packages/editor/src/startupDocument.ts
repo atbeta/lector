@@ -2,7 +2,16 @@ import { detectEnv } from '@lector/shell-web'
 import { boundarySample, mediaSample, frontmatterSample, mermaidSample, sample } from './previewSamples.ts'
 import type { FileController } from './fileController.ts'
 
-export async function openStartupDocument(files: Pick<FileController, 'loadSession' | 'renderEmptyState' | 'openPending'>): Promise<void> {
+type StartupFiles = Pick<FileController, 'loadSession' | 'renderEmptyState' | 'openPending' | 'pendingOpen'>
+
+/** 启动加载优先级最低。设置返回前可能已经发起打开，选择器取消后才继续原来的启动。 */
+export async function openStartupDocument(files: StartupFiles, current: () => boolean): Promise<void> {
+  while (current()) {
+    const pending = files.pendingOpen()
+    if (!pending) break
+    await pending
+  }
+  if (!current()) return
   if (detectEnv() === 'shell') {
     await files.openPending()
   } else {

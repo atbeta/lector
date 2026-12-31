@@ -1,4 +1,4 @@
-// 通过实际文件选择器载入合成文档，覆盖 main.ts 的设置订阅、绘制缓存与屏外占位。
+// 通过实际文件选择器载入合成文档，覆盖预览设置订阅、绘制缓存与屏外占位。
 import assert from 'node:assert/strict'
 import { launchBrowser, exitSkipped } from './browser.mjs'
 

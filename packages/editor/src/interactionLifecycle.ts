@@ -1,5 +1,8 @@
 type Dispose = () => void
 
+/** 子模块只能登记清理和观察取消，页面所有者才可以结束整个窗口的交互。 */
+export type InteractionScope = Pick<ReturnType<typeof createInteractionLifetime>, 'own' | 'signal'>
+
 /** DOM 用 signal 注销。观察器、设置订阅和迟到的壳退订函数也跟随同一次释放。 */
 export function createInteractionLifetime() {
   const controller = new AbortController()

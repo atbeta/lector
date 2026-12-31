@@ -65,7 +65,7 @@ function writeWidthPref(w: number): void {
   }
 }
 
-export function createSidebar(opts: { onToggle?: (open: boolean) => void } = {}): Sidebar {
+export function createSidebar(opts: { onToggle?: (open: boolean) => void; signal?: AbortSignal } = {}): Sidebar {
   const el = document.createElement('aside')
   el.className = 'sidebar'
   el.id = 'sidebar'
@@ -171,12 +171,13 @@ export function createSidebar(opts: { onToggle?: (open: boolean) => void } = {})
     grip.setAttribute('aria-valuenow', String(width))
     apply()
   }
-  grip.addEventListener('pointerdown', onGripDown)
-  grip.addEventListener('pointermove', onGripMove)
-  grip.addEventListener('pointerup', onGripUp)
-  grip.addEventListener('pointercancel', onGripUp)
-  grip.addEventListener('keydown', onGripKey)
-  grip.addEventListener('dblclick', onGripReset)
+  const listener = opts.signal ? { signal: opts.signal } : undefined
+  grip.addEventListener('pointerdown', onGripDown, listener)
+  grip.addEventListener('pointermove', onGripMove, listener)
+  grip.addEventListener('pointerup', onGripUp, listener)
+  grip.addEventListener('pointercancel', onGripUp, listener)
+  grip.addEventListener('keydown', onGripKey, listener)
+  grip.addEventListener('dblclick', onGripReset, listener)
   grip.setAttribute('aria-valuenow', String(width))
 
   // 插在正文之前：骨架顺序 = 顶栏 / 侧栏 / 正文 / 状态行（见 index.html 注释）
@@ -240,11 +241,16 @@ export function createSidebar(opts: { onToggle?: (open: boolean) => void } = {})
   apply()
   // 初始状态也要通知一次，否则按钮的亮/灭与实际不符
   opts.onToggle?.(mode() === 'docked')
-  // 双 rAF：确保带 sidebar-boot 的首帧已经绘制完再恢复过渡。单 rAF 会在同一帧内
-  // 加类又删类，过渡抑制可能不生效，动画又回来了。
-  requestAnimationFrame(() => {
-    requestAnimationFrame(() => root.classList.remove('sidebar-boot'))
+  // 首帧绘制后恢复过渡，不依赖用户第一次开合侧栏。
+  let frame = requestAnimationFrame(() => {
+    frame = requestAnimationFrame(() => root.classList.remove('sidebar-boot'))
   })
+  opts.signal?.addEventListener('abort', () => {
+    cancelAnimationFrame(frame)
+    clearTimeout(hideTimer)
+    root.classList.remove('sidebar-boot', 'sidebar-docked', 'sidebar-resizing')
+    el.remove()
+  }, { once: true })
 
   return {
     el,

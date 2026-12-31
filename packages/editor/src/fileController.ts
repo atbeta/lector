@@ -167,6 +167,7 @@ export function createFileController({ doc, chrome, io = defaultFileIO }: FileCo
     revealCurrent: external.revealCurrent,
     openFromShellOrDialog: opening.openFromShellOrDialog,
     openPending: opening.openPending,
+    pendingOpen: opening.pending,
     newDocument: opening.newDocument,
     closeFile: opening.closeFile,
     reloadFromDisk: reload.reloadFromDisk,

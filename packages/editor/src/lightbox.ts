@@ -113,7 +113,7 @@ export function hideLightbox(): void {
  *
  * 正文图片的点击不再直接开灯箱——点击给的是「针对这一张图」的动作菜单
  * （查看原图 / 编辑源码 / 复制路径 / 图床…），开灯箱降为菜单里的第一项。
- * 菜单在 main.ts 里（要读 session 才能定位到块），这里只提供 showInLightbox。
+ * imageController.ts 负责定位图片和生成菜单，这里只提供 showInLightbox。
  */
 export function mountLightbox(): () => void {
   build()

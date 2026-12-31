@@ -70,10 +70,8 @@ const mountPreferenceOutline = async () => {
   }
 
   try {
-    // 先等大纲**稳定**再抓行句柄。启动要等 initSettings 落地，设置每通知一次就重画
-    // 一次大纲（main.ts 的 notifySettings → renderOutline）。那次重画若落在「抓句柄」
-    // 与「点击」之间，这条断言量到的就不是「折叠是否就地更新」，而是并发重画——
-    // 实测跑十次能假失败两三次（含把改动全部 stash 掉的干净 HEAD）。
+    // 先等大纲稳定再抓行句柄，避免启动时的异步重画落在「抓句柄」与「点击」之间，
+    // 干扰对「折叠是否就地更新」的判断。
     // 连续两次取样（间隔 250ms）拿到同一个元素，才算它已经不再被换掉。
     await page.waitForFunction(
       (sel) => {

@@ -6,7 +6,7 @@
 //   node tools/verify-ui.mjs              # 自动起 vite、自动找浏览器
 //   node tools/verify-ui.mjs --strict     # 没浏览器 / 跳过 → 失败
 //   node tools/verify-ui.mjs --session-only # 只跑文档生命周期回归
-//   node tools/verify-ui.mjs --ci          # 跑文档生命周期和预览回归
+//   node tools/verify-ui.mjs --ci          # 跑启动、文档生命周期、交互和预览回归
 //   node tools/verify-ui.mjs --no-serve   # 复用已在跑的 server（不起）
 //   LECTOR_VERIFY_PORT=5199 node tools/verify-ui.mjs
 //
@@ -23,6 +23,9 @@ const noServe = args.includes('--no-serve')
 const urlArg = args.find((a) => !a.startsWith('-'))
 const PORT = Number(process.env.LECTOR_VERIFY_PORT ?? 5199)
 const TARGET = urlArg ?? `http://localhost:${PORT}/`
+const CI_SCRIPTS = new Set([
+  'startup-verify', 'session-verify', 'bindings-verify', 'editor-chrome-verify', 'preview-verify',
+])
 
 /** 顺序有意义：ui-verify 最全，挂在最前面，挂了也好先看见。 */
 const SCRIPTS = [
@@ -31,6 +34,7 @@ const SCRIPTS = [
   ['statusbar-verify', 'tools/statusbar-verify.mjs'],
   ['soft-break-verify', 'tools/soft-break-verify.mjs'],
   ['refactor-verify', 'tools/refactor-verify.mjs'],
+  ['startup-verify', 'tools/startup-verify.mjs'],
   ['session-verify', 'tools/session-verify.mjs'],
   ['bindings-verify', 'tools/bindings-verify.mjs'],
   ['editor-chrome-verify', 'tools/editor-chrome-verify.mjs'],
@@ -158,7 +162,7 @@ try {
   console.log(`[verify-ui] 浏览器：${exe}（${why}）`)
   for (const [name, file] of SCRIPTS) {
     if (args.includes('--session-only') && name !== 'session-verify') continue
-    if (args.includes('--ci') && !['session-verify', 'bindings-verify', 'editor-chrome-verify', 'preview-verify'].includes(name)) continue
+    if (args.includes('--ci') && !CI_SCRIPTS.has(name)) continue
     console.log(`\n──────── ${name} ────────`)
     results.push(await runScript(name, file))
   }
