@@ -12,7 +12,7 @@ export function bindReadingEvents({
 }: {
   contentEl: HTMLElement
   sidebar: Pick<Sidebar, 'sync'>
-  outline: Pick<ReturnType<typeof createOutline>, 'updateActiveHeading'>
+  outline: Pick<ReturnType<typeof createOutline>, 'updateActiveHeading' | 'syncVisibility'>
   positions: Pick<ReturnType<typeof createReadingPositionController>, 'scheduleRecordPosition'>
   renderStatus(): void
   getScroller?: () => HTMLElement | null
@@ -57,7 +57,10 @@ export function bindReadingEvents({
       resizeFrame = undefined
       const docked = classes.contains('sidebar-docked')
       sidebar.sync()
-      if (docked !== classes.contains('sidebar-docked')) renderStatus()
+      if (docked !== classes.contains('sidebar-docked')) {
+        outline.syncVisibility()
+        renderStatus()
+      }
     })
   }, { passive: true, signal })
 

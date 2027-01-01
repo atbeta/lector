@@ -81,6 +81,7 @@ await verify('窄窗临时收起不改偏好，手动打开后可用方向键和
   assert.equal(await page.evaluate(() => localStorage.getItem('lector-sidebar')), 'open')
   await page.setViewportSize({ width: 1200, height: 720 })
   await page.waitForFunction(() => visible()[0])
+  assert.ok(await page.locator('#sidebar .outline-row').count(), '恢复停靠后应显示当前文档大纲')
   assert.deepEqual(await page.evaluate(() => visible()), opened)
   await page.setViewportSize({ width: 900, height: 720 })
   await page.waitForFunction(() => !visible()[0])

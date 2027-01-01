@@ -96,10 +96,14 @@ export function createOutline(host: OutlineDeps) {
     signature = undefined
   }
 
-  function toggleOutline(): void {
-    sidebar.toggle()
+  function syncVisibility(): void {
     if (sidebar.isOpen()) renderOutline()
     else unmount() // 收起动画期间保留静态 DOM，停止监听和测量。
+  }
+
+  function toggleOutline(): void {
+    sidebar.toggle()
+    syncVisibility()
   }
 
   function reset(): void {
@@ -107,5 +111,5 @@ export function createOutline(host: OutlineDeps) {
     sidebar.body.replaceChildren()
   }
 
-  return { readCollapsedPref: prefs.read, renderOutline, updateActiveHeading, toggleOutline, refresh, reset }
+  return { readCollapsedPref: prefs.read, renderOutline, updateActiveHeading, toggleOutline, syncVisibility, refresh, reset }
 }
