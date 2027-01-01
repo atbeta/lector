@@ -8,6 +8,7 @@ import {
   type ThemeMode,
 } from '@lector/core'
 import { applyUiZoom, loadSettings, saveSettings } from '@lector/shell-web'
+import { adjacentStop } from './sliderScale.ts'
 
 let current: EditorSettings = DEFAULT_SETTINGS
 const listeners = new Set<(s: EditorSettings) => void>()
@@ -142,17 +143,7 @@ export const UI_ZOOM_STEPS = [70, 80, 90, 100, 110, 125, 150] as const
  * 当前值落在两档之间（旧滑杆写过 120 这类值）时，加号去更高的下一档，减号去更低的上一档，不跳档。
  */
 export function uiZoomStep(current: number, delta: number): number {
-  if (delta > 0) {
-    const i = UI_ZOOM_STEPS.findIndex((v) => v > current)
-    return i < 0 ? UI_ZOOM_STEPS[UI_ZOOM_STEPS.length - 1]! : UI_ZOOM_STEPS[i]!
-  }
-  if (delta < 0) {
-    for (let i = UI_ZOOM_STEPS.length - 1; i >= 0; i--) {
-      if (UI_ZOOM_STEPS[i]! < current) return UI_ZOOM_STEPS[i]!
-    }
-    return UI_ZOOM_STEPS[0]
-  }
-  return current
+  return adjacentStop(UI_ZOOM_STEPS, current, delta)
 }
 
 /** 步进一档界面缩放（方向键/快捷键用）。 */

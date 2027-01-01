@@ -2456,6 +2456,12 @@ const summary = {
       if (rect.width < 20) return { pressed: '', held: '', moved: '', narrow: true }
       const x = rect.left + rect.width * 0.6
       const screen = 1400
+      // 合成事件没有系统指针可捕获。按浏览器顺序补齐按下事件，真实捕获由 controls-verify 覆盖。
+      track.setPointerCapture = () => {}
+      track.dispatchEvent(new PointerEvent('pointerdown', {
+        bubbles: true, pointerType: 'mouse', pointerId: 1, isPrimary: true, clientX: x, screenX: screen,
+      }))
+      delete track.setPointerCapture
       track.dispatchEvent(
         new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: x, screenX: screen, detail: 1 }),
       )

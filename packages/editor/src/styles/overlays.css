@@ -526,6 +526,7 @@ html[data-theme='dark'] .settings-block {
 }
 .slider-track {
   position: relative;
+  touch-action: pan-y;
   flex: 1;
   height: 16px;
   display: flex;

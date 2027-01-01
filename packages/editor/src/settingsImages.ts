@@ -8,8 +8,8 @@ import { Slider, Switch } from './ui.ts'
 
 export function buildImages(images: HTMLElement, form: SettingsForm) {
   const initial = form.read()
-  const copy = Switch(initial.imageCopy, form.setImageCopy)
-  const auto = Switch(initial.imageUploadAuto, imageUploadAuto => form.patch({ imageUploadAuto }))
+  const copy = Switch(initial.imageCopy, form.setImageCopy, { signal: form.signal })
+  const auto = Switch(initial.imageUploadAuto, imageUploadAuto => form.patch({ imageUploadAuto }), { signal: form.signal })
   copy.dataset.field = 'imageCopy'
   auto.dataset.field = 'imageUploadAuto'
   const copyRow = row(t('imageCopy'), copy, t('imageCopyHint'))
@@ -20,7 +20,7 @@ export function buildImages(images: HTMLElement, form: SettingsForm) {
   const autoHint = autoRow.querySelector('.row-hint')!
   const timeout = Slider(
     Math.round(initial.imageCommandTimeoutMs / 1000), 1, 300, 1,
-    seconds => form.patch({ imageCommandTimeoutMs: seconds * 1000 }), n => n + 's',
+    seconds => form.patch({ imageCommandTimeoutMs: seconds * 1000 }), n => n + 's', { signal: form.signal },
   )
   images.append(
     groupLabel(t('imageGroupLocal')), copyRow, dirRow,

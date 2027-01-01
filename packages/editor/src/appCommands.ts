@@ -96,7 +96,7 @@ export function createAppCommands(
       case 'shortcuts': openShortcutsPanel(); break
       case 'cycle-mode': void editor.setViewMode(nextViewMode(editor.getViewMode())); break
       case 'set-mode': void editor.setViewMode(VIEW_MODES[action.index]!); break
-      case 'theme': openAppearancePop(chrome.elements.appearanceBtn); break
+      case 'theme': openAppearancePop(chrome.elements.appearanceBtn, signal); break
       case 'export-pdf': void chrome.runExportPdf(); break
       case 'open-default': void files.openDefaultApp(); break
       case 'reveal': void files.revealCurrent(); break

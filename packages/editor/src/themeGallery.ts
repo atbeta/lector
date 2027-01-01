@@ -16,7 +16,14 @@ import {
   type ThemeMode,
 } from '@lector/core'
 import { getLocale, t } from './i18n.ts'
-import { Segmented } from './ui.ts'
+import { Segmented } from './segmented.ts'
+
+interface AppearanceOptions {
+  settings: () => EditorSettings
+  onThemeMode: (mode: ThemeMode) => void
+  onReadingTheme: (id: ReadingThemeId) => void
+  signal?: AbortSignal
+}
 
 /** 卡片里直接排一段短正文，才能看见字体、行距与首行缩进。 */
 interface SampleLine {
@@ -52,6 +59,7 @@ export function themeCard(
   id: ReadingThemeId,
   settings: EditorSettings,
   onPick: (id: ReadingThemeId) => void,
+  signal?: AbortSignal,
 ): HTMLButtonElement {
   const theme = READING_THEMES.find((x) => x.id === id)!
   const active = settings.readingTheme === id
@@ -104,7 +112,7 @@ export function themeCard(
   spec.textContent = pick(theme.spec)
 
   card.append(sample, paragraph, nameRow, spec)
-  card.addEventListener('click', () => onPick(id))
+  card.addEventListener('click', () => onPick(id), signal ? { signal } : {})
   return card
 }
 
@@ -114,11 +122,7 @@ export function themeCard(
  * 混成一个列表（「米黄夜间」这类组合项）会立刻变成排列组合地狱。
  */
 export function appearanceControls(
-  opts: {
-    settings: () => EditorSettings
-    onThemeMode: (m: ThemeMode) => void
-    onReadingTheme: (id: ReadingThemeId) => void
-  },
+  opts: AppearanceOptions,
   // popover：顶栏浮层，自带「主题」行与「阅读主题」小标签；
   // settings：设置面板——那两个标签由面板自己的设置行渲染（同一字级、可搜索），
   // 这里只出卡片网格与说明，避免一块内容两套标题样式。
@@ -141,6 +145,7 @@ export function appearanceControls(
         { v: 'dark', label: t('themeDark') },
       ],
       opts.onThemeMode,
+      opts.signal,
     )
     seg.root.setAttribute('aria-label', t('theme'))
     modeRow.append(modeLabel, seg.root)
@@ -155,7 +160,7 @@ export function appearanceControls(
   const grid = document.createElement('div')
   grid.className = 'theme-grid'
   for (const th of READING_THEMES) {
-    grid.appendChild(themeCard(th.id, opts.settings(), opts.onReadingTheme))
+    grid.appendChild(themeCard(th.id, opts.settings(), opts.onReadingTheme, opts.signal))
   }
   wrap.appendChild(grid)
 
@@ -178,20 +183,23 @@ export function appearanceControls(
  */
 export function mountAppearance(
   host: HTMLElement,
-  opts: {
-    settings: () => EditorSettings
-    onThemeMode: (m: ThemeMode) => void
-    onReadingTheme: (id: ReadingThemeId) => void
-  },
+  opts: AppearanceOptions,
   variant: 'popover' | 'settings' = 'popover',
 ): (force?: boolean) => void {
+  // 每次替换只保留当前画廊的监听和指示器观察器，滑块与面板的生命周期更长。
+  let generation: AbortController | undefined
+  opts.signal?.addEventListener('abort', () => generation?.abort(), { once: true })
   let sig = ''
   const render = (force = false) => {
+    if (opts.signal?.aborted) return
     const s = opts.settings()
-    const next = [s.readingTheme, s.fontFamily, s.fontSize, s.lineHeight, s.readingWidth].join('|')
+    const mode = variant === 'popover' ? s.theme : ''
+    const next = [mode, s.readingTheme, s.fontFamily, s.fontSize, s.lineHeight, s.readingWidth].join('|')
     if (!force && next === sig) return
     sig = next
-    host.replaceChildren(appearanceControls(opts, variant))
+    generation?.abort()
+    generation = new AbortController()
+    host.replaceChildren(appearanceControls({ ...opts, signal: generation.signal }, variant))
   }
   render(true)
   return render

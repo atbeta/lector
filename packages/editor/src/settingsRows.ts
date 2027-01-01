@@ -1,12 +1,9 @@
 import type { EditorSettings } from '@lector/core'
 import type { SettingsForm } from './settingsForm.ts'
-import { Switch } from './ui.ts'
+import { h } from './domElement.ts'
+import { Switch } from './switch.ts'
 
-export function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = ''): HTMLElementTagNameMap[K] {
-  const el = document.createElement(tag)
-  if (cls) el.className = cls
-  return el
-}
+export { h }
 
 let settingLabelSeq = 0
 
@@ -60,7 +57,7 @@ export function groupLabel(label: string): HTMLElement {
 type BooleanField = { [K in keyof EditorSettings]: EditorSettings[K] extends boolean ? K : never }[keyof EditorSettings]
 
 export function toggleRow(form: SettingsForm, field: BooleanField, label: string, hint?: string) {
-  const control = Switch(form.read()[field], value => form.patch({ [field]: value }))
+  const control = Switch(form.read()[field], value => form.patch({ [field]: value }), { signal: form.signal })
   control.dataset.field = field
   form.watch(s => control.set(s[field]))
   return row(label, control, hint)

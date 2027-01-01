@@ -22,11 +22,12 @@ export function buildAppearance(appearance: HTMLElement, form: SettingsForm) {
   const zoom = Slider(
     initial.uiZoom, UI_ZOOM_STEPS[0], UI_ZOOM_STEPS[UI_ZOOM_STEPS.length - 1]!, 10,
     uiZoom => form.patch({ uiZoom }), n => n + '%',
-    { home: DEFAULT_SETTINGS.uiZoom, resetTip: t('sliderResetTip'), stops: UI_ZOOM_STEPS },
+    { signal: form.signal, home: DEFAULT_SETTINGS.uiZoom, resetTip: t('sliderResetTip'), stops: UI_ZOOM_STEPS },
   )
   const gallery = h('div', 'settings-gallery')
   const renderGallery = mountAppearance(gallery, {
-    settings: form.read, onThemeMode: value => form.patch({ theme: value }), onReadingTheme: form.readingTheme,
+    signal: form.signal, settings: form.read,
+    onThemeMode: value => form.patch({ theme: value }), onReadingTheme: form.readingTheme,
   }, 'settings')
   const galleryRow = row(t('readingTheme'), gallery)
   galleryRow.classList.add('settings-row-stack')
@@ -70,7 +71,7 @@ export function buildReading(reading: HTMLElement, form: SettingsForm) {
     const slider = Slider(
       initial[field], min, max, step, value => form.patch({ [field]: value }),
       n => field === 'lineHeight' ? n.toFixed(2) : n + 'px',
-      { home: typographyHome(initial)[field], resetTip: t('sliderResetTip') },
+      { signal: form.signal, home: typographyHome(initial)[field], resetTip: t('sliderResetTip') },
     )
     reading.appendChild(cellRow(t(field), slider))
     form.watch(s => {

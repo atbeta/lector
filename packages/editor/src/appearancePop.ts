@@ -10,7 +10,8 @@
 
 import { DEFAULT_SETTINGS, typographyHome } from '@lector/core'
 import { getSettings, notify, setReadingTheme, setSettings, setThemeMode, UI_ZOOM_STEPS } from './settings.ts'
-import { appearanceControls } from './themeGallery.ts'
+import { mountAppearance } from './themeGallery.ts'
+import { createInteractionLifetime } from './interactionLifecycle.ts'
 import { Slider } from './ui.ts'
 import { t } from './i18n.ts'
 
@@ -37,12 +38,15 @@ export function closeAppearancePop(): void {
 }
 
 /** 打开（已开则关闭，即按钮上的 toggle 语义）。 */
-export function openAppearancePop(anchor: HTMLElement): void {
+export function openAppearancePop(anchor: HTMLElement, parent?: AbortSignal): void {
+  if (parent?.aborted) return
   if (root) {
     closeAppearancePop()
     return
   }
 
+  const lifetime = createInteractionLifetime()
+  const { signal } = lifetime
   const pop = document.createElement('div')
   pop.className = 'appearance-pop'
   pop.setAttribute('role', 'dialog')
@@ -61,7 +65,7 @@ export function openAppearancePop(anchor: HTMLElement): void {
     16,
     (v) => setSettings({ ...getSettings(), readingWidth: v }),
     (n) => `${n}px`,
-    { home: typographyHome(getSettings()).readingWidth, resetTip: t('sliderResetTip') },
+    { signal, home: typographyHome(getSettings()).readingWidth, resetTip: t('sliderResetTip') },
   )
   width.root.setAttribute('aria-label', t('readingWidth'))
   const zoom = Slider(
@@ -71,7 +75,7 @@ export function openAppearancePop(anchor: HTMLElement): void {
     10,
     (v) => setSettings({ ...getSettings(), uiZoom: v }),
     (n) => `${n}%`,
-    { home: DEFAULT_SETTINGS.uiZoom, resetTip: t('sliderResetTip'), stops: UI_ZOOM_STEPS },
+    { signal, home: DEFAULT_SETTINGS.uiZoom, resetTip: t('sliderResetTip'), stops: UI_ZOOM_STEPS },
   )
   zoom.root.setAttribute('aria-label', t('uiZoom'))
   // 三列网格而不是「每行一个 flex」：两行的标签宽度不同，各自 flex 会让两个
@@ -83,36 +87,19 @@ export function openAppearancePop(anchor: HTMLElement): void {
 
   pop.append(themeHost, quick)
 
-  // 只在「与画廊有关」的字段变化时重建主题块。栏宽也在签名里（换主题会套用它
-  // 的标定栏宽，卡片上的「已微调」标记也看它），但拖动滑块只重建主题块，
-  // 旋钮本身原地不动。
-  let themeSig = ''
-  const render = () => {
-    const s = getSettings()
-    const sig = [s.theme, s.readingTheme, s.fontFamily, s.fontSize, s.lineHeight, s.readingWidth].join('|')
-    if (sig === themeSig) {
-      place(pop, anchor)
-      return
-    }
-    themeSig = sig
-    themeHost.replaceChildren(
-      appearanceControls({
-        settings: getSettings,
-        onThemeMode: setThemeMode,
-        onReadingTheme: setReadingTheme,
-      }),
-    )
-    place(pop, anchor)
-  }
-  render()
-  const off = notify((s) => {
+  const renderGallery = mountAppearance(themeHost, {
+    settings: getSettings, onThemeMode: setThemeMode, onReadingTheme: setReadingTheme, signal,
+  })
+  place(pop, anchor)
+  lifetime.own(notify((s) => {
     // 换主题会连带改这套排版的字号/行距/栏宽，滑块必须跟着走，否则读数就是说谎
     width.set(s.readingWidth)
     zoom.set(s.uiZoom)
     width.setHome(typographyHome(s).readingWidth)
     zoom.setHome(DEFAULT_SETTINGS.uiZoom)
-    render()
-  })
+    renderGallery()
+    place(pop, anchor)
+  }))
 
   // 定位：贴着按钮的下沿，右对齐——顶栏按钮在右边，面板往左展开才不会出屏。
   function place(el: HTMLElement, at: HTMLElement): void {
@@ -134,21 +121,17 @@ export function openAppearancePop(anchor: HTMLElement): void {
   // 跟着按钮走也比关掉更合理。
   const onViewport = () => place(pop, anchor)
 
-  document.addEventListener('mousedown', onDown, true)
-  document.addEventListener('keydown', onKey)
-  window.addEventListener('resize', onViewport)
+  document.addEventListener('mousedown', onDown, { capture: true, signal })
+  document.addEventListener('keydown', onKey, { signal })
+  window.addEventListener('resize', onViewport, { signal })
+  parent?.addEventListener('abort', closeAppearancePop, { once: true, signal })
   // 正文滚动时不关：面板是浮在正文之上的，滚动是读者的动作，不该惩罚他
   anchor.setAttribute('aria-expanded', 'true')
 
   document.body.appendChild(pop)
   root = pop
-  dispose = () => {
-    off()
-    document.removeEventListener('mousedown', onDown, true)
-    document.removeEventListener('keydown', onKey)
-    window.removeEventListener('resize', onViewport)
-    anchor.setAttribute('aria-expanded', 'false')
-  }
+  lifetime.own(() => anchor.setAttribute('aria-expanded', 'false'))
+  dispose = lifetime.dispose
 
   // 打开时聚焦当前主题卡：键盘用户 Tab 进来就在正确的位置上
   pop.querySelector<HTMLElement>('.theme-preview[aria-pressed="true"]')?.focus()
