@@ -538,6 +538,58 @@ await verify('结算块内输入时重开文件，保存和切档不再继续使
   assert.deepEqual(result, [true, true, '/new.md', 1, true, '新文件'])
 })
 
+await verify('分片收尾保留正在编辑的缩进块和撤销历史，其他附录正常拆开', async page => {
+  const raw = '\uFEFF    ## 甲\r\n\r\n' + ('正文'.repeat(250) + '\r\n\r\n').repeat(250) + '    ## 乙'
+  await page.evaluate(async raw => {
+    const { editor, files, setMode } = window.__it
+    await setMode('edit')
+    files.loadSession('/review/appendix.md', raw)
+    const { blocks } = editor.getSession()
+    if (blocks[0].kind !== 'code' || blocks.at(-1).kind !== 'pending') throw Error('未进入分片解析')
+    editor.focusBlock(blocks[0].id, { mode: 'end' })
+    const view = editor.getCmView()
+    window.initialView = view
+    const pos = view.state.doc.length
+    view.dispatch({ changes: { from: pos, insert: '改' }, selection: { anchor: pos + 1 } })
+  }, raw)
+  await page.waitForFunction(() => !window.__it.editor.getSession().blocks.some(b => b.kind === 'pending'),
+    null, { timeout: 6000 })
+  const result = await page.evaluate(async raw => {
+    const { editor } = window.__it
+    await editor.render()
+    const { blocks, originals, focusedId } = editor.getSession()
+    const view = editor.getCmView()
+    return [blocks[0].id === focusedId, view === window.initialView, view?.dom.isConnected,
+      blocks.at(-1).kind, originals.size === blocks.length,
+      editor.file.captureSave().content === raw.replace('甲', '甲改'), editor.undo(),
+      editor.file.captureSave().content === raw]
+  }, raw)
+  assert.deepEqual(result, [true, true, true, 'heading', true, true, true, true])
+})
+
+await verify('分片完成的大纲通知里重开文档，旧收尾不重复发布新文档状态', async page => {
+  await page.evaluate(() => {
+    const { editor } = window.__it
+    const path = '/review/complete.md'
+    editor.file.loadSession(path, ('正文'.repeat(250) + '\n\n').repeat(250))
+    const session = editor.getSession()
+    const id = session.sessionId
+    window.newDirty = 0
+    editor.subscribeView({
+      onModeChange() {}, resetOutline() {}, refreshOutline() {}, onStatus() {},
+      restoreReadingPosition() {}, scheduleRecordPosition() {},
+      onDirty() { if (session.sessionId !== id) window.newDirty++ },
+      renderOutline() {
+        if (session.sessionId === id && !session.blocks.some(b => b.kind === 'pending')) {
+          editor.file.loadSession(path, '新文档')
+        }
+      },
+    })
+  })
+  await page.waitForFunction(() => window.newDirty > 0, null, { timeout: 6000 })
+  assert.deepEqual(await page.evaluate(() => [window.newDirty, window.__it.editor.allRawText()]), [1, '新文档'])
+})
+
 await verify('长文连续重画后切源码档，原样切回只恢复一次尾部解析', async page => {
   // 文末定义会让第二遍解析替换文首的引用块，页面也必须保持原顺序。
   const raw = '[文首][link]\n\n' + ('## 标题\n\n' + '正文'.repeat(240) + '\n\n').repeat(300)

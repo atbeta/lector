@@ -97,10 +97,13 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     onStatus: () => notifyView('onStatus'),
     onOutline: () => notifyView('renderOutline'),
     onComplete(paint, changed) {
+      const { sessionId } = session
       if (paint && changed) void render()
       else if (paint) notifyView('renderOutline')
+      // 大纲和脏状态订阅者都可能同步重开文档。
+      if (session.sessionId !== sessionId) return
       refreshDirty()
-      refreshFindBar(contentEl)
+      if (session.sessionId === sessionId) refreshFindBar(contentEl)
     },
   })
 
