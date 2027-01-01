@@ -41,7 +41,7 @@ export function createActiveSurface({ session, blocks, sourceEditor, large }: Su
     text: large.largeText,
     saveText: large.saveText,
     isDirty: large.isDirty,
-    markSaved: snapshot => large.markSaved(sameVersion(session, snapshot)),
+    markSaved: snapshot => large.markSaved(sameVersion(session, snapshot), snapshot.text),
     revealFind: large.revealFind,
     clearFind: large.clearFind,
     // 大文件不保留切档快照，不能整篇回放。

@@ -37,6 +37,16 @@ function fixture() {
   return { session, queue, events, parse, open, drain }
 }
 
+test('首屏投影只统计已覆盖的块，排除尾部占位', () => {
+  const { parse } = fixture()
+  const short = parse.beginOpen('短文档')
+  expect(short.headBlocks).toBe(short.blocks.length)
+  const head = parse.beginOpen(raw)
+  expect(head.blocks.at(-1)?.kind).toBe('pending')
+  expect(head.headBlocks).toBe(head.blocks.length - 1)
+  expect(head.covered).toBe(head.blocks[head.headBlocks - 1]!.end)
+})
+
 test('短文档不调度，长文档暂停时保留原文且没有轮询，恢复只排一份任务', () => {
   const { session, queue, events, parse, open, drain } = fixture()
   open('短文档')

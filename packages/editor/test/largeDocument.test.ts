@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { inspectDocument } from '../src/largeDocumentPolicy.ts'
 import {
   HARD_MAX_BYTES,
   MAX_BLOCK_RUN,
@@ -30,6 +31,22 @@ describe('大文件判据：scanText', () => {
   test('空文本', () => {
     expect(scanText('')).toEqual({ lines: 0, longestRun: 0 })
   })
+
+  test('裸 CR、CRLF 与 LF 只算一次，空白行切断连续段', () => {
+    const text = 'a\rb\r\n \t\rc\nd\re'
+    expect(scanText(text)).toEqual({ lines: 5, longestRun: 3 })
+    expect(inspectDocument(text, 12)).toEqual({ bytes: 12, totalLines: 6, large: false })
+    expect(inspectDocument(text + '\r\n', 14).totalLines).toBe(7)
+    expect(inspectDocument('\n', 1).totalLines).toBe(2)
+    expect(inspectDocument('', 0).totalLines).toBe(0)
+  })
+
+  test('含裸 CR 的长列表也能在解析前命中阈值，空行分隔后放行', () => {
+    const run = '- a\r'.repeat(MAX_BLOCK_RUN)
+    expect(inspectDocument(run, run.length).large).toBe(false)
+    expect(inspectDocument(run + '- b', run.length + 3).large).toBe(true)
+    expect(inspectDocument(run + '\r- b', run.length + 4).large).toBe(false)
+  })
 })
 
 describe('大文件判据：块数投影', () => {
@@ -41,6 +58,11 @@ describe('大文件判据：块数投影', () => {
   test('没有采样（headEnd 0）时退回首屏块数，不外推', () => {
     expect(projectBlockCount(5, 0, 1_000_000)).toBe(5)
     expect(projectBlockCount(0, 65536, 1_000_000)).toBe(0)
+  })
+
+  test('恰好用完预算时保留预览，投影多一个块才降级', () => {
+    expect(projectedTooLarge(1000, 2000, MAX_IR_BLOCKS * 2)).toBe(false)
+    expect(projectedTooLarge(1000, 2000, MAX_IR_BLOCKS * 2 + 1)).toBe(true)
   })
 })
 
@@ -84,12 +106,13 @@ describe('大文件词数：后台分片统计', () => {
     expect(done as number | null).toBe(9) // 与 countText 同口径（含 CJK 逐字计）
   })
 
-  test('取消后不再回调', () => {
+  test('取消后不再回调', async () => {
     const text = 'a b c d e f g h i j\n'.repeat(1000)
     let done: number | null = null
     // 异步调度：取消发生在第一片之前，回调不该再触发
     const cancel = countLargeWords(text, (w) => (done = w), (fn) => queueMicrotask(fn))
     cancel()
+    await Promise.resolve()
     expect(done).toBeNull()
   })
 })

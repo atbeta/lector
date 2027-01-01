@@ -105,9 +105,10 @@ export function createProgressiveParse(host: ParseHost) {
    * 拼接仍然等于全文），剩下的交给调用方启动时间片续跑（不在这里启动，是为了让
    * 调用方先按首屏块数判断该走 IR 还是大文件模式）。
    */
-  function beginOpen(text: string): { blocks: BlockView[]; parser: ChunkedParser | null; covered: number } {
+  function beginOpen(text: string) {
     if (text.length <= PROGRESSIVE_HEAD) {
-      return { blocks: parseBlocks(text), parser: null, covered: text.length }
+      const blocks = parseBlocks(text)
+      return { blocks, headBlocks: blocks.length, parser: null, covered: text.length }
     }
     const parser = createChunkedParser(text, {
       canRetract: (blocks) => blocks.every((b) => canReplaceParsedBlock(b, text)),
@@ -119,8 +120,10 @@ export function createProgressiveParse(host: ParseHost) {
       covered = blocks.at(-1)?.end ?? 0
       if (covered >= PROGRESSIVE_HEAD || covered >= text.length) break
     }
+    // 未解析尾部没有占用首屏采样区间，不能把占位块计入投影密度。
+    const headBlocks = blocks.length
     if (!parser.done && covered < text.length) blocks.push(makePending(text, covered))
-    return { blocks, parser: parser.done ? null : parser, covered }
+    return { blocks, headBlocks, parser: parser.done ? null : parser, covered }
   }
 
   /**

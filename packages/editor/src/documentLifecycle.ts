@@ -48,7 +48,7 @@ export function createDocumentLifecycle({
     const opened = large.configure(text, byteLen ?? new Blob([raw]).size) ? null : parsing.beginOpen(text)
     contentEl.replaceChildren()
     contentEl.scrollTop = 0
-    if (!opened || large.overBlockBudget(opened.blocks.length, opened.covered, text.length)) {
+    if (!opened || large.overBlockBudget(opened.headBlocks, opened.covered, text.length)) {
       void modes.setViewMode('source')
       if (!current()) return
       large.mountLargeDocument()

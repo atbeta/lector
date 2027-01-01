@@ -113,7 +113,7 @@ test('聚焦时通过 CM 事务插入和替换，光标位置按归一化后的�
 /** 跨档回执使用真实的块表，整篇 CM 只记录收到的原文和版本比较结果。 */
 function activeFixture() {
   const { session, surface: blocks } = fixture('old')
-  const saved: Array<string | boolean> = []
+  const saved: Array<string | boolean | undefined> = []
   let mounted = blocks.kind
   let sourceText = 'old'
   const shared = {
@@ -131,7 +131,7 @@ function activeFixture() {
       ...shared, isActive: () => mounted === 'large',
       largeText() { throw new Error('判脏时不应读取大文件全文') },
       saveText: () => 'large',
-      markSaved(sameRevision) { saved.push(sameRevision) },
+      markSaved(sameRevision, text) { saved.push(sameRevision, text) },
     },
   })
   return { surface, session, saved, mount(kind: typeof mounted) { mounted = kind } }
@@ -174,7 +174,7 @@ test('大文件按快照修订号移交保存结果，判脏和拒绝整篇回�
   surface().markSaved(snapshot)
   session.revision++
   surface().markSaved(snapshot)
-  expect(saved).toEqual([true, false])
+  expect(saved).toEqual([true, 'large', false, 'large'])
   expect(surface().isDirty()).toBe(true)
   expect(surface().restoreWhole('unexpected')).toBe(false)
 })
