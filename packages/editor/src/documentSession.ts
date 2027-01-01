@@ -6,12 +6,6 @@ export interface DocumentVersion {
   readonly revision: number
 }
 
-export interface SaveSnapshot extends DocumentVersion {
-  readonly text: string
-  /** 块表可能在写盘期间继续变化，只保存当时的不可变字符串。 */
-  readonly originals?: ReadonlyMap<string, string>
-}
-
 export interface DocumentSession {
   sessionId: number
   revision: number
@@ -58,26 +52,4 @@ export function documentVersion({ sessionId, revision }: DocumentVersion): Docum
 
 export function sameVersion(a: DocumentVersion, b: DocumentVersion): boolean {
   return a.sessionId === b.sessionId && a.revision === b.revision
-}
-
-/** 只移动磁盘基线。是否仍有本地差异，由当前承载对照这次实际写出的快照判断。 */
-export function acceptSave(
-  session: DocumentSession,
-  snapshot: SaveSnapshot,
-  path: string,
-  mtimeMs: number | undefined,
-): boolean {
-  if (!session.source || session.sessionId !== snapshot.sessionId || snapshot.revision < session.savedRevision) {
-    return false
-  }
-  session.source = {
-    ...session.source,
-    path,
-    text: snapshot.text,
-    mtimeMs: mtimeMs ?? (path === session.source.path ? session.source.mtimeMs : 0),
-  }
-  session.baselineId++
-  session.savedRevision = snapshot.revision
-  session.savedAt = Date.now()
-  return true
 }

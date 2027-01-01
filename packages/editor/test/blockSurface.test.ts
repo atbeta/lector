@@ -6,12 +6,17 @@ import { createActiveSurface } from '../src/activeSurface.ts'
 import { createBlockSurface } from '../src/blockSurface.ts'
 import { openBlockTable, rebuildBlockTable } from '../src/blockTable.ts'
 import { createBlockText } from '../src/blockText.ts'
-import { acceptSave, createDocumentSession, documentVersion, resetSession } from '../src/documentSession.ts'
+import { createDocumentSession, documentVersion, resetSession } from '../src/documentSession.ts'
+import { acceptSave } from '../src/saveSnapshot.ts'
 
-function fixture(raw: string, view: EditorView | null = null) {
+function fixture(raw: string, view: EditorView | null = null, hooks: {
+  mounted?(): boolean
+  flush?(): void
+} = {}) {
   const session = createDocumentSession()
   resetSession(session, createSourceDocument('/t/doc.md', raw, 0))
   openBlockTable(session, parseBlocks(raw))
+  if (view) session.focusedId = session.blocks[0]!.id
   const text = createBlockText(session)
   const events: string[] = []
   const invalidated: string[] = []
@@ -35,7 +40,11 @@ function fixture(raw: string, view: EditorView | null = null) {
       },
     },
     markDirty,
-    flushParsing: () => { events.push('flush') },
+    blocksMounted: () => hooks.mounted?.() ?? true,
+    flushParsing() {
+      events.push('flush')
+      hooks.flush?.()
+    },
     scrollTo: () => {},
     restoreBlocks: value => { rebuildBlockTable(session, value) },
     render: async () => { events.push('render') },
@@ -123,6 +132,7 @@ function activeFixture() {
     session, blocks,
     sourceEditor: {
       ...shared, isActive: () => mounted === 'source',
+      getView: () => mounted === 'source' ? {} as EditorView : null,
       text: () => sourceText, saveText: () => sourceText,
       replaceAll(raw) { sourceText = raw },
       markSaved(text, sameRevision) { saved.push(text, sameRevision) },
@@ -177,4 +187,45 @@ test('大文件按快照修订号移交保存结果，判脏和拒绝整篇回�
   expect(saved).toEqual([true, 'large', false, 'large'])
   expect(surface().isDirty()).toBe(true)
   expect(surface().restoreWhole('unexpected')).toBe(false)
+})
+
+test('空目标不写入块首，空插入不新增段落', () => {
+  const { surface, events } = fixture('原文')
+  expect(surface.replaceText('', '前缀')).toBe(false)
+  surface.insertAtCaret('')
+  expect(surface.saveText()).toBe('原文')
+  expect(events).toEqual([])
+})
+
+test('排空尾部时重开同路径或切到整篇视图，旧占位替换不能落到新正文', () => {
+  for (const reopen of [true, false]) {
+    let mounted = true
+    const { surface, events, session } = fixture('TOKEN', null, {
+      mounted: () => mounted,
+      flush() {
+        if (reopen) resetSession(session, createSourceDocument('/t/doc.md', 'TOKEN', 0))
+        else mounted = false
+        openBlockTable(session, parseBlocks('TOKEN'))
+      },
+    })
+    session.blocks[0]!.kind = 'pending'
+    expect(surface.replaceText('TOKEN', '错误写回')).toBe(false)
+    expect(surface.saveText()).toBe('TOKEN')
+    expect(events).toEqual(['flush'])
+  }
+})
+
+test('旧查找目标在切档或同一路径重开后不能读取和批量替换当前块表', () => {
+  let mounted = true
+  const { find, surface, events, session } = fixture('abc', null, { mounted: () => mounted })
+  mounted = false
+  expect(find.getBlocks()).toEqual([])
+  find.replaceAll('a', 'b', regex)
+  resetSession(session, createSourceDocument('/t/doc.md', 'abc', 0))
+  openBlockTable(session, parseBlocks('abc'))
+  mounted = true
+  find.replaceAll('a', 'c', regex)
+  expect(find.getBlocks()).toEqual([])
+  expect(surface.saveText()).toBe('abc')
+  expect(events).toEqual([])
 })

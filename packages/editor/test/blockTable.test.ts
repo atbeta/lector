@@ -1,8 +1,9 @@
 import { expect, test } from 'bun:test'
 import { applyEncoding, createSourceDocument, isFocusableBlock, parseBlocks, serialize } from '@lector/core'
-import { captureBlockSave, rebaseBlocks, refreshBlockDirty } from '../src/blockBaseline.ts'
+import { rebaseBlocks, refreshBlockDirty } from '../src/blockBaseline.ts'
 import { openBlockTable, rebuildBlockTable } from '../src/blockTable.ts'
-import { acceptSave, createDocumentSession, documentVersion, resetSession } from '../src/documentSession.ts'
+import { createDocumentSession, documentVersion, resetSession } from '../src/documentSession.ts'
+import { acceptSave, captureBlockSave } from '../src/saveSnapshot.ts'
 
 function open(raw: string) {
   const session = createDocumentSession()

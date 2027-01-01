@@ -1,6 +1,7 @@
 import { applyEncoding, createSourceDocument } from '@lector/core'
 import type { DocumentSurface } from './documentSurface.ts'
-import { acceptSave, documentVersion, type DocumentSession, type DocumentVersion } from './documentSession.ts'
+import { documentVersion, sameVersion, type DocumentSession, type DocumentVersion } from './documentSession.ts'
+import { acceptSave } from './saveSnapshot.ts'
 
 /** 文件操作跨越异步边界，只保留值快照，不把正文、块表或可变会话交给文件层。 */
 export interface FileState extends DocumentVersion {
@@ -91,6 +92,7 @@ export function createFileDocument(deps: FileDocumentDeps): FileDocument {
       // 结算聚焦块时会同步通知视图。重开或更新基线后，不能把新正文写到旧路径。
       if (session.sessionId !== sessionId || session.baselineId !== baselineId) return null
       const snapshot = surface().captureSave(documentVersion(session))
+      if (!sameVersion(session, snapshot) || session.baselineId !== baselineId) return null
       const owner = Symbol()
       return {
         content: applyEncoding(source, snapshot.text),
@@ -107,9 +109,12 @@ export function createFileDocument(deps: FileDocumentDeps): FileDocument {
         commit(path, mtimeMs) {
           if (session.baselineId !== baselineId || !acceptSave(session, snapshot, path, mtimeMs)) return 'stale'
           // 写盘期间可以切档。回执交给当前承载，基线始终使用实际写出的快照。
+          const committedBaseline = session.baselineId
+          const current = () => session.sessionId === sessionId && session.baselineId === committedBaseline
           surface().markSaved(snapshot)
+          if (!current()) return 'stale'
           deps.onSaved(path !== source.path)
-          if (session.sessionId !== sessionId) return 'stale'
+          if (!current()) return 'stale'
           return session.dirty ? 'dirty' : 'clean'
         },
       }

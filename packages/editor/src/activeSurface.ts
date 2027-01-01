@@ -1,6 +1,7 @@
 import { rebaseBlocks } from './blockBaseline.ts'
 import { sameVersion, type DocumentSession } from './documentSession.ts'
-import { createWholeDocumentSurface, type DocumentSurface } from './documentSurface.ts'
+import type { DocumentSurface } from './documentSurface.ts'
+import { createWholeDocumentSurface } from './wholeDocumentSurface.ts'
 import type { createLargeDocument } from './largeDocument.ts'
 import type { createSourceEditor } from './sourceDocument.ts'
 

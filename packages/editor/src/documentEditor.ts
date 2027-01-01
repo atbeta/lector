@@ -158,7 +158,7 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
 
   const blockSurface = createBlockSurface({
     session, contentEl, text: blockText, focus, operations, markDirty, render,
-    flushParsing: parsing.flush,
+    blocksMounted, flushParsing: parsing.flush,
     restoreBlocks: modes.restoreBlocks,
     scrollTo: id => renderer.getElement(id)?.scrollIntoView({ behavior: 'auto', block: 'center' }),
   })

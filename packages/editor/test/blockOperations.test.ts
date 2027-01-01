@@ -3,10 +3,11 @@ import { createSourceDocument, parseBlocks, serialize, type BlockView } from '@l
 import { EditorState } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import { sessionIsDirty } from '../src/sessionDirty.ts'
-import { captureBlockSave, rebaseBlocks, refreshBlockDirty } from '../src/blockBaseline.ts'
+import { rebaseBlocks, refreshBlockDirty } from '../src/blockBaseline.ts'
 import { createBlockText } from '../src/blockText.ts'
 import { createBlockOperations } from '../src/blockOperations.ts'
-import { acceptSave, createDocumentSession, documentVersion, type DocumentSession } from '../src/documentSession.ts'
+import { createDocumentSession, documentVersion, type DocumentSession } from '../src/documentSession.ts'
+import { acceptSave, captureBlockSave } from '../src/saveSnapshot.ts'
 import type { CaretIntent } from '../src/caretNavigation.ts'
 
 function makeSession(text: string): DocumentSession {

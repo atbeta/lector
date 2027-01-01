@@ -5,7 +5,12 @@ import { createDocumentSession, resetSession } from '../src/documentSession.ts'
 import { createDocumentSave } from '../src/documentSave.ts'
 import type { SurfaceKind } from '../src/documentSurface.ts'
 
-function fixture(hooks: { finalize?(): void; saved?(): void } = {}) {
+function fixture(hooks: {
+  finalize?(): void
+  captured?(): void
+  marked?(): void
+  saved?(): void
+} = {}) {
   const session = createDocumentSession()
   const statuses: FileState[] = []
   let text = ''
@@ -26,11 +31,14 @@ function fixture(hooks: { finalize?(): void; saved?(): void } = {}) {
       captureSave(version) {
         captures++
         calls.push('capture ' + kind)
-        return { ...version, text }
+        const snapshot = { ...version, text }
+        hooks.captured?.()
+        return snapshot
       },
       markSaved(snapshot) {
         calls.push('saved ' + kind)
         session.dirty = text !== snapshot.text
+        hooks.marked?.()
       },
       saveText() { drafts++; return text },
       restoreWhole(raw) {
@@ -212,4 +220,29 @@ test('草稿恢复沿用磁盘编码，不覆盖本地修改，也不写入大�
   doc.resetDocument()
   switchTo('blocks')
   expect(doc.restoreDraft('覆盖')).toBe(false)
+})
+
+test('取正文期间同步重开同路径、继续编辑或变更磁盘基线，不能返回过期写盘请求', () => {
+  const reopened = fixture({ captured: () => reopened.doc.loadSession('/test.md', 'new', 1) })
+  expect(reopened.doc.captureSave()).toBeNull()
+  const changed = fixture({ captured: () => changed.edit('new') })
+  expect(changed.doc.captureSave()).toBeNull()
+  const updated = fixture({ captured: () => updated.doc.acceptDiskMtime(5) })
+  expect(updated.doc.captureSave()).toBeNull()
+})
+
+test('承载接收回执时重开同一路径，旧存盘通知不能继续更名或刷新新文档', () => {
+  const { doc, calls } = fixture({ marked: () => doc.loadSession('/test.md', '新文档', 4) })
+  const write = doc.captureSave()!
+  expect(write.commit('/next.md', 2)).toBe('stale')
+  expect(calls).toEqual(['finalize', 'capture blocks', 'saved blocks'])
+  expect(doc.state()).toMatchObject({ path: '/test.md', mtimeMs: 4, dirty: false })
+  expect(doc.captureDraft()).toBe('新文档')
+})
+
+test('保存通知同步采纳新磁盘基线，旧回执不能再通知文件层换绑', () => {
+  const { doc } = fixture({ saved: () => doc.acceptDiskMtime(10) })
+  const write = doc.captureSave()!
+  expect(write.commit('/test.md', 2)).toBe('stale')
+  expect(doc.state().mtimeMs).toBe(10)
 })

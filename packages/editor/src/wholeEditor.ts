@@ -1,5 +1,4 @@
 import { mountEditor, type CmHandle, type EditorialConfig } from './cm.ts'
-import { bindDocumentScroll } from './documentSurface.ts'
 import { h } from './domElement.ts'
 import { closeSelectionBubble, openSelectionBubble } from './selectionBubble.ts'
 import { getSettings } from './settings.ts'
@@ -63,7 +62,9 @@ export function mountWholeEditor(options: WholeEditorOptions): CmHandle {
         else closeSelectionBubble(cm.view)
       },
     })
-    unbind = bindDocumentScroll(cm.view, onScroll)
+    const scroller = cm.view.scrollDOM
+    scroller.addEventListener('scroll', onScroll, { passive: true })
+    unbind = () => scroller.removeEventListener('scroll', onScroll)
     return { ...cm, destroy }
   } catch (error) {
     destroy()

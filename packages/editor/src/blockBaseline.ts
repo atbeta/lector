@@ -1,12 +1,9 @@
-import { serialize, type BlockView } from '@lector/core'
-import type { DocumentSession, DocumentVersion, SaveSnapshot } from './documentSession.ts'
+import type { BlockView } from '@lector/core'
+import type { DocumentSession } from './documentSession.ts'
+import type { SaveSnapshot } from './saveSnapshot.ts'
 import { sessionIsDirty } from './sessionDirty.ts'
 
 type BlockState = Pick<DocumentSession, 'blocks' | 'originals' | 'structuralDirty' | 'source'>
-
-export function captureBlockSave({ blocks }: BlockState, version: DocumentVersion): SaveSnapshot {
-  return { ...version, text: serialize(blocks), originals: new Map(blocks.map(b => [b.id, b.raw])) }
-}
 
 /** 块表结构变化后，原来的 id 和切片边界可能都已失效。先比长度，再逐片比对，避免逐键拼整篇。 */
 function matchesText(blocks: readonly BlockView[], text: string): boolean {
