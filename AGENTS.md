@@ -37,14 +37,16 @@ Lector —— 阅读优先的 Markdown 编辑器。AI 编码 Agent 与人类协�
 
 - **Bun + TypeScript**（bun workspaces）。`packages/core` 无 DOM、测试先行：`bun test` 覆盖切片无缝覆盖全文、未编辑保存恒等、脏一块只动一块、CRLF/BOM 还原。
 - 质量门：`bun test` + `bun run typecheck`；改动完成前运行与变更范围匹配的检查。
-- 渲染层回归：`bun run verify:ui`（自动起 Vite 5199 + 自动找浏览器）。覆盖七份：
-  `ui-verify`（合成后的对比度/版式/交互）、`refactor-verify`（大纲、阅读位置、复制、预览、入口初始化）、
-  `block-indicator-verify`（轨道/把手/聚焦描边）、`outline-image-verify`（大纲命中与图片区）、
-  `statusbar-verify`（状态行字段）、`source-dirty-verify`（源码档脏标记 + 存盘字节）、
-  `source-parse-verify`（源码档期间尾巴解析：不画块 DOM、不把旧块拼进新表）。
-  改动界面、层叠或交互后跑一次。
-  **没浏览器时它会打印 SKIP 并以 0 退出**——服务器上没有浏览器是常态，不是失败；
-  想让它变严格用 `bun run verify:ui -- --strict`，想指定浏览器用 `LECTOR_BROWSER=<exe>`。
+- 改动界面、层叠或交互后运行 `bun run verify:ui -- --strict`。入口会自动启动 Vite（默认 5199）并查找浏览器。
+  全量 28 组和 CI 子集以 `tools/verify-ui.mjs` 的 `SCRIPTS`、`CI_SCRIPTS` 为准，新增套件时同步维护两处清单和脚本文件。
+  - `.github/workflows/ci.yml` 在 main 推送和 PR 中执行 `bun run verify:ui -- --strict --ci`，覆盖以下 18 组。
+    - 启动和交互包括 `startup-verify`、`session-verify`、`bindings-verify`、`editor-chrome-verify`、`settings-verify`。
+    - 渲染和编辑包括 `preview-verify`、`block-renderer-verify`、`code-preview-verify`、`cm-verify`。
+    - 窗口和控件包括 `outline-verify`、`zoom-verify`、`sidebar-verify`、`window-chrome-verify`、`controls-verify`。
+    - 正文承载包括 `large-document-verify`、`find-verify`、`source-document-verify`、`document-surface-verify`。
+  - 全量验证另外运行 `ui-verify`、`outline-image-verify`、`statusbar-verify`、`soft-break-verify`、`refactor-verify`、
+    `block-indicator-verify`、`source-dirty-verify`、`source-parse-verify`、`redo-verify`、`undo-focus-verify`。
+  - 不加 `--strict` 时，缺少浏览器会打印 SKIP 并以 0 退出。可用 `LECTOR_BROWSER=<exe>` 指定浏览器。
 - 文本完整性：**新增的行里不许出现替换字符（U+FFFD）**。仓库里那 455 处注释腐化不是一次
   事故，是历次编辑攒出来的（某些提交新增的行里就带着它），所以只清存量没用。
   本机装一次：`git config core.hooksPath .githooks`；CI 挂着同一条（只查本次新增的行）。
