@@ -15,7 +15,9 @@
 import { saveBinaryFile, writeClipboardImage } from '@lector/shell-web'
 import { renderMermaidExportSvg } from './mermaid.ts'
 import { currentMermaidMode, mermaidExportFontStack } from './mermaidTheme.ts'
+import { readSvgSize } from './svgSize.ts'
 
+export { readSvgSize }
 export const MAX_EXPORT_EDGE = 8192
 
 export type MermaidExportKind = 'clipboard' | 'svg' | 'png' | 'jpeg'
@@ -36,20 +38,6 @@ export function stripForeignObjects(svg: string): string {
   return svg
     .replace(/<foreignObject\b[^<>]*\/>/gi, '')
     .replace(/<foreignObject\b[\s\S]*?<\/foreignObject>/gi, '')
-}
-
-/** 读 viewBox（优先）或 width/height。百分比宽度不算尺寸。 */
-export function readSvgSize(svg: string): { width: number; height: number } | null {
-  const vb = svg.match(/viewBox="\s*[-\d.]+\s+[-\d.]+\s+([\d.]+)\s+([\d.]+)\s*"/)
-  if (vb) {
-    const width = Number(vb[1])
-    const height = Number(vb[2])
-    if (width > 0 && height > 0) return { width, height }
-  }
-  const width = Number(svg.match(/\bwidth="([\d.]+)"/)?.[1])
-  const height = Number(svg.match(/\bheight="([\d.]+)"/)?.[1])
-  if (width > 0 && height > 0) return { width, height }
-  return null
 }
 
 /** 2 倍清晰度，长边不超过 MAX_EXPORT_EDGE。图比上限还大时整图缩小，不裁切。 */
@@ -74,11 +62,13 @@ export function prepareExportSvg(svg: string): string {
   if (size) {
     out = out.replace(/<svg\b([^>]*)>/, (_match, attrs: string) => {
       let next = attrs
-      if (/\bwidth="/.test(next)) next = next.replace(/\bwidth="[^"]*"/, `width="${size.width}"`)
-      else next += ` width="${size.width}"`
-      if (/\bheight="/.test(next)) next = next.replace(/\bheight="[^"]*"/, `height="${size.height}"`)
-      else next += ` height="${size.height}"`
-      next = next.replace(/\sstyle="[^"]*"/, '')
+      // 和 readSvgSize 一样接受单双引号，保留 data-width 等无关属性。
+      for (const axis of ['width', 'height'] as const) {
+        const attr = new RegExp(`\\s${axis}\\s*=\\s*(?:"[^"]*"|'[^']*')`, 'i')
+        const value = ` ${axis}="${size[axis]}"`
+        next = attr.test(next) ? next.replace(attr, value) : next + value
+      }
+      next = next.replace(/\sstyle\s*=\s*(?:"[^"]*"|'[^']*')/i, '')
       return `<svg${next}>`
     })
   }

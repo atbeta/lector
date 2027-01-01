@@ -27,6 +27,15 @@ describe('Mermaid 导出尺寸', () => {
     expect(readSvgSize('<svg width="80" height="40"></svg>')).toEqual({ width: 80, height: 40 })
   })
 
+  test('导出单引号属性时原位替换尺寸，保留无关属性，不重复写入宽高', () => {
+    const svg = `<svg data-width='20' width = '100%' height='8' viewBox='0,0,80,40' style='max-width:20px'></svg>`
+    const head = prepareExportSvg(svg).split('>')[0]!
+    expect(head).toContain("data-width='20'")
+    expect(head).toContain('width="80" height="40"')
+    expect(head.match(/\s(?:width|height)\s*=/g)).toHaveLength(2)
+    expect(head).not.toContain('max-width')
+  })
+
   test('2 倍出图，长边超过上限就整图缩小', () => {
     expect(exportPixelSize(100, 50)).toEqual({ width: 200, height: 100 })
     const fitted = exportPixelSize(5000, 1000)

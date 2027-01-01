@@ -162,9 +162,9 @@
   max-height: 100%;
 }
 
-/* 左下角：缩放读数 + 手势提示 */
+/* 读数和工具条固定在灯箱上，平移大图时不跟着滚走。 */
 .lb-hud {
-  position: absolute;
+  position: fixed;
   top: 16px;
   left: 18px;
   display: flex;
@@ -190,7 +190,7 @@
 
 /* 右下角：缩放控制。只在缩放后出现「适应窗口」——没缩放时它是个空动作。 */
 .lb-tools {
-  position: absolute;
+  position: fixed;
   right: 18px;
   bottom: 18px;
   display: flex;

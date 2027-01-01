@@ -24,6 +24,8 @@ let overlay: HTMLElement | null = null
 let zoom: ZoomView | null = null
 let closeBtn: HTMLButtonElement | null = null
 let open = false
+let owner: symbol | undefined
+let bindings: AbortController | undefined
 let releaseFocus: () => void = () => {}
 
 function zoomLabels() {
@@ -43,6 +45,8 @@ export function relabelLightbox() {
 
 function build(): void {
   if (overlay) return
+  bindings = new AbortController()
+  const { signal } = bindings
   overlay = document.createElement('div')
   overlay.className = 'lightbox'
   overlay.hidden = true
@@ -66,7 +70,14 @@ function build(): void {
   closeBtn.addEventListener('click', (e) => {
     e.stopPropagation()
     hideLightbox()
-  })
+  }, { signal })
+
+  // 右键只在灯箱内截住，不让正文弹出操作菜单。
+  overlay.addEventListener('contextmenu', event => {
+    event.preventDefault()
+    event.stopPropagation()
+  }, { capture: true, signal })
+  document.addEventListener('keydown', onKey, { capture: true, signal })
 
   overlay.append(zoom.root, closeBtn)
   document.body.appendChild(overlay)
@@ -90,11 +101,12 @@ function openLightbox(paint: (z: ZoomView) => void): void {
   build()
   if (!overlay || !zoom || open) return
   open = true
-  paint(zoom)
   overlay.hidden = false
+  paint(zoom)
   // 锁滚动：浮层是模态的，背景不该跟着滚，Tab 也不该落回正文
   document.documentElement.classList.add('lightbox-open')
   releaseFocus = trapDialogFocus(overlay, closeBtn)
+  closeBtn?.focus({ preventScroll: true })
 }
 
 export function hideLightbox(): void {
@@ -118,12 +130,16 @@ export function hideLightbox(): void {
 export function mountLightbox(): () => void {
   build()
 
-  // 捕获阶段：抢在编辑器 / 大纲的 Esc 处理之前关掉浮层
-  document.addEventListener('keydown', onKey, true)
-
+  // 重挂后旧的清理函数不能拆掉新一轮绑定。
+  const token = Symbol()
+  owner = token
   return () => {
-    document.removeEventListener('keydown', onKey, true)
+    if (owner !== token) return
+    owner = undefined
+    bindings?.abort()
+    bindings = undefined
     hideLightbox()
+    zoom?.dispose()
     overlay?.remove()
     overlay = null
     zoom = null
@@ -156,16 +172,3 @@ function onKey(e: KeyboardEvent): void {
     zoom.zoomBy(-1)
   }
 }
-
-// 浮层内的右键不弹应用菜单：正在看图，菜单只会挡视线。
-// 捕获阶段拦，先于正文的 contextmenu 处理——否则会弹出一份「在下方插入段落」。
-document.addEventListener(
-  'contextmenu',
-  (e) => {
-    if (overlay && !overlay.hidden && overlay.contains(e.target as Node)) {
-      e.preventDefault()
-      e.stopPropagation()
-    }
-  },
-  true,
-)
