@@ -23,9 +23,9 @@ export async function startEditorApp(contentEl: HTMLElement) {
   // 无边框窗口即使设置 IPC 不返回，也必须能关闭、最小化和还原。
   const controls = mountWindowControls()
   own(controls.dispose)
-  own(mountHeaderScrollState())
 
   const editor = createDocumentEditor({ contentEl })
+  own(mountHeaderScrollState(editor.activeScroller))
   const { sessionId } = editor.getSession()
   const views = mountEditorViews(editor, contentEl, lifetime)
   const { files, mountImageActions } = mountAppControllers(editor, views, lifetime)

@@ -8,9 +8,11 @@
 // 平台判定只看 UA：壳里 macOS 的 WebView UA 带 Mac，Windows 带 Windows NT，
 // 两边都准。浏览器预览（Linux）会走 Ctrl，符合预览机的实际键盘。
 
+import { shellPlatformFor } from './shellPlatform.ts'
+
 export function isMacLike(): boolean {
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : ''
-  return /Mac|iPhone|iPad/i.test(ua)
+  return shellPlatformFor(ua, 'browser') === 'macos'
 }
 
 /** 主修饰键 + 键名：⌘S / Ctrl+S。 */

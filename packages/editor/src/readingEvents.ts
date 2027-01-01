@@ -1,4 +1,4 @@
-import { mountTitlebarInset } from './chrome.ts'
+import { mountTitlebarInset } from './titlebarInset.ts'
 import { createBindingGroup } from './interactionLifecycle.ts'
 import type { createOutline } from './outline.ts'
 import type { createReadingPositionController } from './readingPositionController.ts'

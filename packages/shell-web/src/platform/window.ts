@@ -169,19 +169,30 @@ export function bindWindowControls(opts: {
       opts.onToggleMaximize = () =>
         void win.toggleMaximize().catch((e) => console.error('[lector] maximize', e))
       opts.onClose = () => void win.close().catch((e) => console.error('[lector] close', e))
+      let revision = 0
       const sync = async () => {
+        if (disposed || !opts.onMaximizedChange) return
+        const request = ++revision
         try {
-          opts.onMaximizedChange?.(await win.isMaximized())
+          const maximized = await win.isMaximized()
+          if (!disposed && request === revision) opts.onMaximizedChange(maximized)
         } catch {
           /* 窗口已销毁 */
         }
       }
+      // 先订阅再取初值，窗口在查询过程中变化时以最新一轮为准。
+      const off = await win.onResized(() => void sync()).catch(error => {
+        // 无法订阅也要显示正确的初始图标。
+        if (!disposed) console.error('[lector] window resize', error)
+        return null
+      })
+      if (disposed) return off?.()
+      unlisten = off
       await sync()
-      if (disposed) return
-      unlisten = await win.onResized(() => void sync())
     })
     .catch((err) => console.error('[lector] window controls', err))
   return () => {
+    if (disposed) return
     disposed = true
     unlisten?.()
   }
