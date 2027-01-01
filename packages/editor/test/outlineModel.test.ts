@@ -4,7 +4,7 @@ import {
   buildOutlineTree,
   headingDepth,
   headingText,
-  outlineSignature,
+  outlineSnapshot,
   outlineNeedsRefresh,
   type OutlineHeading,
 } from '../src/outlineModel.ts'
@@ -90,7 +90,29 @@ describe('buildOutlineTree', () => {
   })
 })
 
-describe('outlineSignature', () => {
+describe('outlineSnapshot', () => {
+  const outlineSignature = (blocks: BlockView[]) => outlineSnapshot(blocks).signature
+
+  test('无纯文本时签名追踪原文回退和实际显示文字', () => {
+    const base = parseBlocks('# A')[0]!
+    const block = { ...base, raw: ' # :smile: ', mdast: { type: 'heading', depth: 1, children: [] } }
+    const original = outlineSnapshot([block])
+    const expanded = outlineSnapshot([block], text => text.replace(':smile:', '😄'))
+    expect(expanded.headings).toEqual([{ id: block.id, depth: 1, text: '# 😄' }])
+    expect(expanded.signature).not.toBe(original.signature)
+    expect(outlineSignature([{ ...block, raw: '# B' }])).not.toBe(original.signature)
+  })
+
+  test('标题文字中的分隔符不会伪装成下一行', () => {
+    const block = parseBlocks('# A')[0]!
+    const heading = (id: string, value: string) => ({
+      ...block, id, mdast: { type: 'heading', depth: 1, children: [{ type: 'text', value }] },
+    })
+    expect(outlineSignature([heading('a', 'A|b:1:B')])).not.toBe(outlineSignature([
+      heading('a', 'A'), heading('b', 'B'),
+    ]))
+  })
+
   test('只改正文段落，签名不变', () => {
     const a = parseBlocks('# 标题\n\n第一段\n')
     const b = parseBlocks('# 标题\n\n第一段被改写了\n')

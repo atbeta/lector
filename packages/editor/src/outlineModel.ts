@@ -47,11 +47,15 @@ export function headingDepth(block: BlockView): number | null {
   return d == null ? 1 : d
 }
 
-export function outlineSignature(blocks: readonly BlockView[]): string {
-  return blocks
-    .filter((b) => b.kind === 'heading')
-    .map((b) => `${b.id}:${headingDepth(b) ?? 1}:${headingText(b.mdast)}`)
-    .join('|')
+/** 签名与树使用同一份显示文字，包含无文本标题的原文回退。 */
+export function outlineSnapshot(blocks: readonly BlockView[], present: (text: string) => string = text => text) {
+  const headings: OutlineHeading[] = []
+  for (const block of blocks) {
+    const depth = headingDepth(block)
+    if (depth === null) continue
+    headings.push({ id: block.id, depth, text: present(headingText(block.mdast) || block.raw.trim()) })
+  }
+  return { headings, signature: JSON.stringify(headings) }
 }
 
 /**

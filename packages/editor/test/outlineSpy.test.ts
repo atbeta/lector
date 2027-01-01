@@ -24,6 +24,21 @@ describe('pickActiveHeadingId', () => {
     expect(pickActiveHeadingId(offsets, 400 - 73, 600, 2000)).toBe('h1')
   })
 
+  test('短文档没有滚动空间时依旧按阅读线选节', () => {
+    expect(pickActiveHeadingId(offsets, 0, 1000, 1000)).toBe('h1')
+  })
+
+  test('首节之前无高亮，多个标题恰好同高度取最后一项', () => {
+    const tied = [{ id: 'a', top: 100 }, { id: 'b', top: 100 }]
+    expect(pickActiveHeadingId(tied, 27, 200, 1000)).toBeNull()
+    expect(pickActiveHeadingId(tied, 28, 200, 1000)).toBe('b')
+  })
+
+  test('底部取整误差不影响最后一节', () => {
+    expect(pickActiveHeadingId(offsets, 398, 600, 1000)).toBe('h3')
+    expect(pickActiveHeadingId(offsets, 397, 600, 1000)).toBe('h2')
+  })
+
   test('到底取最后一节', () => {
     expect(pickActiveHeadingId(offsets, 1400, 600, 2000)).toBe('h3')
   })

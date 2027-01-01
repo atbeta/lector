@@ -23,21 +23,24 @@ interface LifecycleHost {
 export function createDocumentLifecycle({
   session, contentEl, modes, large, parsing, beginMode, focusBlock, refreshDirty, notifyView,
 }: LifecycleHost) {
-  function reset(source: SourceDocument | null): void {
+  function reset(source: SourceDocument | null): boolean {
     modes.reset()
     large.destroy()
     resetSession(session, source)
     setCurrentMdPath(source?.path ?? null)
+    // 同一路径重开也会复用块 id，先撤掉旧目录及其待执行的刷新。
+    const { sessionId } = session
+    notifyView('resetOutline')
+    return sessionId === session.sessionId
   }
 
   function resetDocument(): void {
-    reset(null)
-    refreshDirty()
+    if (reset(null)) refreshDirty()
   }
 
   function loadSession(path: string, raw: string, mtimeMs = Date.now(), byteLen?: number): void {
     const source = createSourceDocument(path, raw, mtimeMs)
-    reset(source)
+    if (!reset(source)) return
     const { sessionId } = session
     const current = () => sessionId === session.sessionId
     const { text } = source
@@ -49,7 +52,6 @@ export function createDocumentLifecycle({
       void modes.setViewMode('source')
       if (!current()) return
       large.mountLargeDocument()
-      notifyView('resetOutline')
     } else {
       const emptyFocus = openBlockTable(session, opened.blocks)
       beginMode(text)

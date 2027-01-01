@@ -20,16 +20,19 @@ export function pickActiveHeadingId(
   lineInset = 72,
 ): string | null {
   if (offsets.length === 0) return null
-  if (scrollTop + clientHeight >= scrollHeight - 2) {
+  if (scrollHeight > clientHeight && scrollTop + clientHeight >= scrollHeight - 2) {
     return offsets[offsets.length - 1]!.id
   }
   const line = scrollTop + lineInset
-  let active: string | null = null
-  for (const item of offsets) {
-    if (item.top <= line) active = item.id
-    else break
+  // 标题按正文顺序排列，找第一个尚未越线的标题的前一项。
+  let low = 0
+  let high = offsets.length
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2)
+    if (offsets[mid]!.top <= line) low = mid + 1
+    else high = mid
   }
-  return active
+  return offsets[low - 1]?.id ?? null
 }
 
 /** 内容高度变了（mermaid 落笔、块重绘）才需要重新量标题位置。 */
