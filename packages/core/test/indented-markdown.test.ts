@@ -113,6 +113,19 @@ describe('缩进的 Markdown 段落', () => {
     expect(content(blocks).map((b) => b.kind)).toEqual(['code'])
   })
 
+  test('分片收尾保留受保护的缩进块，其他附录仍拆开', () => {
+    const text = '    ## 正在编辑\n\n分隔\n\n    ## 其他附录'
+    const parser = createChunkedParser(text)
+    const blocks: BlockView[] = []
+    while (!parser.done) applyStep(blocks, parser.step(0))
+    const first = blocks[0]!
+    expect(first.kind).toBe('code')
+    const result = finalizeChunkedBlocks(blocks, text, { preserveBlock: b => b === first })
+    expect(result[0]).toBe(first)
+    expect(content(result).map(b => b.kind)).toEqual(['code', 'paragraph', 'heading'])
+    expectCover(result, text)
+  })
+
   test('切得很碎时仍与整篇解析一致', () => {
     const whole = parseBlocksWhole(APPENDIX)
     const chunked = parseBlocks(APPENDIX, { target: 48 })

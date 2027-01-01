@@ -24,6 +24,7 @@ release notes up by that header.
 
 ### Fixed
 
+- fix(core): keep active and edited indented blocks after parsing
 - fix(core): exclude synthetic definitions from reparsed block roots
 
 ## v0.41.0 (2026-12-25)

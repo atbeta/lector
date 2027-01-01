@@ -596,11 +596,15 @@ function expandIndentedCode(block: BlockView): BlockView[] | null {
  * 缩进代码里如果能看出二级及以上标题或 GFM 表格，就按去缩进后的 Markdown 拆块。
  * `# 注释` 和普通代码留在代码块里。围栏代码不动。拆开后 raw 仍拼回原来的字节。
  */
-export function liftIndentedMarkdown(blocks: BlockView[]): BlockView[] {
+export function liftIndentedMarkdown(
+  blocks: BlockView[],
+  preserveBlock?: (block: BlockView) => boolean,
+): BlockView[] {
   let changed = false
   const out: BlockView[] = []
   for (const block of blocks) {
-    if (block.kind !== 'code') {
+    // 分片期间可能已经聚焦或改过原文，拆块会丢失原块身份和脏标记。
+    if (block.kind !== 'code' || preserveBlock?.(block)) {
       out.push(block)
       continue
     }

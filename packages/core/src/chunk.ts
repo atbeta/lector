@@ -578,7 +578,7 @@ export function finalizeChunkedBlocks(
   text: string,
   opts?: import('./parse.ts').MergeDetailsOptions,
 ): BlockView[] {
-  return mergeDetailsBlocks(liftIndentedMarkdown(blocks), text, opts)
+  return mergeDetailsBlocks(liftIndentedMarkdown(blocks, opts?.preserveBlock), text, opts)
 }
 
 /**
