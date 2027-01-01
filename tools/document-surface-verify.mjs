@@ -139,4 +139,133 @@ await verify('块档多行目标按内部行尾定位，写盘时只补一次 BO
   return [replaced, drafts, saved.content, saved.commit(saved.path, 2), editor.file.state().dirty]
 }, [true, ['\uFEFFA\r\nB\r\n\r\n末段'], '\uFEFFA\r\nB\r\n\r\n末段', 'clean', false])
 
+for (const action of ['focus', 'defocus']) {
+  await verify(action + ' 结算期间同路径重开，旧操作不能接管新文档的焦点', async action => {
+    const { editor, setMode } = window.__it
+    const path = '/review/refocus.md'
+    editor.file.loadSession(path, 'old\n\nend')
+    await setMode('edit')
+    const session = editor.getSession()
+    editor.focusBlock(session.blocks[0].id)
+    const stop = editor.subscribeView({
+      refreshOutline() {},
+      onDirty() {
+        stop()
+        editor.file.loadSession(path, 'new\n\nfin')
+        editor.focusBlock(session.blocks[0].id, { mode: 'pos', pos: 2 })
+      },
+    })
+    if (action === 'focus') editor.focusBlock(session.blocks.at(-1).id)
+    else editor.defocus()
+    await editor.render()
+    const view = editor.getCmView()
+    return [session.focusedId === session.blocks[0].id, view?.state.doc.toString(),
+      view?.state.selection.main.head, editor.file.captureSave().content]
+  }, [true, 'new', 2, 'new\n\nfin'], action)
+}
+
+await verify('首屏绘制前请求的偏移在挂载时生效，上下跨块保持光标列', async () => {
+  const { editor, setMode, contentEl } = window.__it
+  contentEl.style.cssText = 'position:fixed;inset:0;z-index:1000'
+  await setMode('edit')
+  editor.file.loadSession('/review/column.md', 'abcd1\n\nabcd2')
+  const first = editor.getSession().blocks[0]
+  editor.focusBlock(first.id, { mode: 'pos', pos: 2 })
+  await editor.render()
+  const original = editor.getCmView().state.selection.main.head
+  async function arrow(key) {
+    const view = editor.getCmView()
+    view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    const next = editor.getCmView()
+    return [next.state.doc.toString(), next.state.selection.main.head, next.hasFocus]
+  }
+  return [original, await arrow('ArrowDown'), await arrow('ArrowUp')]
+}, [2, ['abcd2', 2, true], ['abcd1', 2, true]])
+
+await verify('延迟点击和跨块按键不覆盖后来设置的选区', async () => {
+  const { editor, setMode } = window.__it
+  editor.file.loadSession('/review/caret.md', 'abcd\n\nnext')
+  await setMode('edit')
+  const first = editor.getSession().blocks[0]
+  editor.focusBlock(first.id, { mode: 'coords', x: 0, y: 0 })
+  const view = editor.getCmView()
+  view.dispatch({ selection: { anchor: 2, head: 1 } })
+  await new Promise(resolve => requestAnimationFrame(resolve))
+  const { anchor, head } = view.state.selection.main
+  editor.focusBlock(first.id, { mode: 'end' })
+  const key = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })
+  view.contentDOM.dispatchEvent(key)
+  view.dispatch({ selection: { anchor: 1 } })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  return [anchor, head, key.defaultPrevented, editor.getCmView() === view, view.state.selection.main.head]
+}, [2, 1, true, true, 1])
+
+await verify('跨空白缝后同帧切回，恢复选区及双向历史，只保留一个编辑器', async () => {
+  const { editor, contentEl, setMode } = window.__it
+  editor.file.loadSession('/review/handoff.md', 'ab\r\n\r\ncd')
+  await setMode('edit')
+  const first = editor.getSession().blocks[0]
+  editor.focusBlock(first.id, { mode: 'end' })
+  const view = editor.getCmView()
+  view.dispatch({ changes: { from: 2, insert: 'c' }, selection: { anchor: 3 }, userEvent: 'input' })
+  view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const next = editor.getCmView()
+  editor.focusBlock(first.id)
+  const back = editor.getCmView()
+  const head = back.state.selection.main.head
+  const undone = editor.undo() && editor.file.captureSave().content
+  editor.defocus()
+  editor.focusBlock(first.id)
+  const redone = editor.redo() && editor.file.captureSave().content
+  await new Promise(resolve => requestAnimationFrame(resolve))
+  return [next.state.doc.toString(), next.state.selection.main.head, back !== view,
+    head, undone, redone, contentEl.querySelectorAll('.cm-editor').length]
+}, ['cd', 0, true, 3, 'ab\r\n\r\ncd', 'abc\r\n\r\ncd', 1])
+
+await verify('延迟坐标定位不能抢走其他控件刚获得的焦点', async () => {
+  const { editor, setMode } = window.__it
+  editor.file.loadSession('/review/control.md', 'abcd')
+  await setMode('edit')
+  editor.focusBlock(editor.getSession().blocks[0].id, { mode: 'coords', x: 1, y: 1 })
+  const input = document.createElement('input')
+  document.body.appendChild(input)
+  input.focus()
+  await new Promise(resolve => requestAnimationFrame(resolve))
+  return document.activeElement === input
+}, true)
+
+await verify('实时预览挂载失败释放已建的编辑器，重画仍能接回历史', async () => {
+  const { editor, setMode, contentEl } = window.__it
+  const raw = '```mermaid\ngraph TD\nA-->B\n```'
+  editor.file.loadSession('/review/panel.md', raw)
+  await setMode('edit')
+  const block = editor.getSession().blocks[0]
+  editor.focusBlock(block.id)
+  editor.getCmView().dispatch({ changes: { from: raw.indexOf('B'), insert: 'C' } })
+  editor.defocus()
+  const el = editor.getBlockElement(block.id)
+  const append = el.appendChild
+  const failure = new Error('panel mount')
+  el.appendChild = function (child) {
+    if (child.classList.contains('mermaid-live')) throw failure
+    return append.call(this, child)
+  }
+  let failed = false
+  try {
+    editor.focusBlock(block.id)
+  } catch (error) {
+    if (error !== failure) throw error
+    failed = true
+  } finally {
+    delete el.appendChild
+  }
+  const released = !editor.getCmView() && !contentEl.querySelector('.cm-editor')
+  await editor.render()
+  return [failed, released, contentEl.querySelectorAll('.mermaid-live').length,
+    editor.undo(), editor.file.captureSave().content === raw]
+}, [true, true, 1, true, true])
+
 await browser.close()

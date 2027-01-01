@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
-import { history } from '@codemirror/commands'
-import { EditorState } from '@codemirror/state'
+import { history, historyField, undoDepth } from '@codemirror/commands'
+import { EditorState, StateField } from '@codemirror/state'
 import { parseBlocks } from '@lector/core'
 import { createEditorHistory } from '../src/editorHistory.ts'
 import type { SurfaceKind } from '../src/documentSurface.ts'
@@ -93,7 +93,21 @@ test('整篇承载不操作失焦块，回到块档时原文未变可接回', ()
     expect(block.raw).toBe('甲乙')
   }
   surface.kind = 'blocks'
-  expect(editor.take(block)).toBe(state)
+  expect(editor.take(block)?.field(historyField)).toBe(state.field(historyField))
+})
+
+test('交接时释放旧挂载的扩展，保留不可变正文、选区和可操作的历史', () => {
+  const { editor, block } = fixture()
+  const extension = StateField.define({ create: () => '旧视图', update: value => value })
+  const state = EditorState.create({ doc: '甲', extensions: [history(), extension] })
+    .update({ changes: { from: 1, insert: '乙' }, selection: { anchor: 2, head: 1 } }).state
+  editor.remember(block.id, state)
+  const saved = editor.take(block)!
+  expect(saved.field(extension, false)).toBeUndefined()
+  expect(saved.doc).toBe(state.doc)
+  expect(saved.selection.eq(state.selection)).toBe(true)
+  expect(undoDepth(saved)).toBe(1)
+  expect(editor.take(block)).toBeUndefined()
 })
 
 test('块原文被外部替换后旧历史永久失效，即便随后改回相同文字', () => {

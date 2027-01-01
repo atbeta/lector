@@ -1,3 +1,4 @@
+import type { BlockView } from '@lector/core'
 import type { EditorView } from '@codemirror/view'
 
 /** 点击或方向键跨块后，光标要落到哪里。 */
@@ -55,4 +56,70 @@ export function atHorizontalEdge(view: EditorView, right: boolean): boolean {
   const sel = view.state.selection.main
   if (!sel.empty) return false
   return right ? sel.head === view.state.doc.length : sel.head === 0
+}
+
+export interface BlockNavigation {
+  adjacent(direction: -1 | 1): BlockView | undefined
+  navigate(target: BlockView, intent: CaretIntent): void
+}
+
+/** 一次挂载只保留最后一次定位请求。离开块、输入或主动改选区后，旧请求失效。 */
+export function createBlockCaret({ adjacent, navigate }: BlockNavigation) {
+  let frame: number | null = null
+  let timer: number | null = null
+
+  function cancel(): void {
+    if (frame !== null) cancelAnimationFrame(frame)
+    if (timer !== null) window.clearTimeout(timer)
+    frame = null
+    timer = null
+  }
+
+  function focus(view: EditorView, intent?: CaretIntent): void {
+    cancel()
+    if (intent) placeCaret(view, intent)
+    view.focus()
+  }
+
+  function focusOnMount(view: EditorView, intent?: CaretIntent): void {
+    // 只有新挂载的视图需要等布局。段首、段尾和字符偏移必须在下一次按键前就位。
+    if (!intent || intent.mode === 'pos' || intent.x == null) return focus(view, intent)
+    const { doc, selection } = view.state
+    const owner = view.dom.ownerDocument.activeElement
+    frame = requestAnimationFrame(() => {
+      frame = null
+      if (view.state.doc !== doc || view.state.selection !== selection || view.composing) return
+      if (!view.hasFocus && view.dom.ownerDocument.activeElement !== owner) return
+      focus(view, intent)
+    })
+  }
+
+  function cross(view: EditorView, direction: -1 | 1, vertical: boolean): boolean {
+    const forward = direction === 1
+    const atEdge = vertical ? atVisualVerticalEdge : atHorizontalEdge
+    if (!atEdge(view, forward)) return false
+    const target = adjacent(direction)
+    if (!target) return false
+    cancel()
+    const { doc, selection } = view.state
+    const x = vertical ? caretX(view) : undefined
+    const mode = forward ? 'start' : 'end'
+    // 等 keydown 结束再销毁当前 CM。按键期间可能已改选区、开始组字或插入了相邻块。
+    timer = window.setTimeout(() => {
+      timer = null
+      if (!view.hasFocus || view.composing || view.state.doc !== doc || view.state.selection !== selection) return
+      if (adjacent(direction) === target) navigate(target, x == null ? { mode } : { mode, x })
+    }, 0)
+    return true
+  }
+
+  return {
+    focus, focusOnMount, cancel,
+    keymap: {
+      ArrowUp: (view: EditorView) => cross(view, -1, true),
+      ArrowDown: (view: EditorView) => cross(view, 1, true),
+      ArrowLeft: (view: EditorView) => cross(view, -1, false),
+      ArrowRight: (view: EditorView) => cross(view, 1, false),
+    },
+  }
 }

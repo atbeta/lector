@@ -3,7 +3,7 @@ import type { EditorState } from '@codemirror/state'
 import type { BlockView } from '@lector/core'
 import type { DocumentSurface } from './documentSurface.ts'
 import type { BlockOperations } from './blockOperations.ts'
-import { reusableHistory } from './cmHistory.ts'
+import { detachHistory, reusableHistory } from './cmHistory.ts'
 
 type Direction = 'undo' | 'redo'
 
@@ -27,6 +27,13 @@ export function createEditorHistory({ surface, operations, findBlock, reveal, on
   function forget(id: string): void {
     saved.delete(id)
     if (id === lastEditedId) lastEditedId = null
+  }
+
+  /** 只交接正文、选区和历史，避免失焦块长期持有旧挂载的扩展和回调。 */
+  function remember(id: string, state: EditorState): void {
+    const detached = detachHistory(state)
+    if (detached) saved.set(id, detached)
+    else forget(id)
   }
 
   function take(block: BlockView): EditorState | undefined {
@@ -105,8 +112,7 @@ export function createEditorHistory({ surface, operations, findBlock, reveal, on
   }
 
   return {
-    take, forget, retain, reset,
-    remember(id: string, state: EditorState) { saved.set(id, state) },
+    remember, take, forget, retain, reset,
     edited(id: string) { lastEditedId = id },
     beginMode, settleMode, discardBlockOps: operations.discardBlockOps,
     undo, redo, undoFallback, redoFallback,
