@@ -120,7 +120,7 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     // 在改变块表结构之前结算尾部占位，避免后续解析覆盖新插入的块。
     beforeStructuralEdit: parsing.flush,
     // 切档撤销的落点：把整篇换成给定正文。当前在哪一档就走哪一档的承载。
-    replaceWholeDocument: raw => surface().restoreWhole(raw),
+    replaceWholeDocument: raw => history.restoreMode(raw),
     // 重做基线的正文口径：与「保存会写什么」同源（见 documentSurface 的注释）。
     wholeText: () => surface().saveText(),
   })

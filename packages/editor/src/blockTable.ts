@@ -1,5 +1,7 @@
 import { isWhitespaceGap, parseBlocks, type BlockView } from '@lector/core'
 import { setBlockBaseline } from './blockBaseline.ts'
+import type { createBlockRenderer } from './blockRenderer.ts'
+import type { createProgressiveParse } from './progressiveParse.ts'
 import type { DocumentSession } from './documentSession.ts'
 
 /** 只含空白的文件也要有可聚焦的段落。零长度段落不改动原有空白或行尾。 */
@@ -54,4 +56,48 @@ export function rebuildBlockTable(session: DocumentSession, text: string): Reado
   if (text === session.source?.text) setBlockBaseline(session)
   else setBlockBaseline(session, { originals: session.originals, structuralDirty: true })
   return kept
+}
+
+export interface BlockTableHost {
+  session: DocumentSession
+  renderer: Pick<ReturnType<typeof createBlockRenderer>, 'render' | 'detach' | 'forget' | 'reset'>
+  parsing: Pick<ReturnType<typeof createProgressiveParse>, 'reset' | 'pause' | 'resume'>
+}
+
+/** 绘制和尾部解析共同持有块对象。暂离时保留原表，整篇替换和换文档时让旧任务失效。 */
+export function createBlockTableLifecycle({ session, renderer, parsing }: BlockTableHost) {
+  let generation = 0
+
+  function render(): Promise<void> {
+    const ticket = ++generation
+    parsing.pause()
+    return renderer.render(() => {
+      if (ticket === generation) parsing.resume()
+    })
+  }
+
+  function detach(): void {
+    generation++
+    parsing.pause()
+    renderer.detach()
+  }
+
+  function replace(text: string): ReadonlySet<string> {
+    generation++
+    parsing.reset()
+    const previous = session.blocks
+    const kept = rebuildBlockTable(session, text)
+    for (const block of previous) {
+      if (!kept.has(block.id)) renderer.forget(block.id)
+    }
+    return kept
+  }
+
+  function reset(): void {
+    generation++
+    parsing.reset()
+    renderer.reset()
+  }
+
+  return { render, detach, replace, reset }
 }

@@ -159,4 +159,86 @@ await verify('保存期间继续编辑，回执只推进磁盘基线，撤回后
 }, ['\uFEFFfirst\r\nB\nC\rD', 'dirty', '\uFEFFfirst\r\nnext\nC\rD', [true, false, '\uFEFFfirst\r\nB\nC\rD'],
   '\uFEFFfirst\r\nB\nC\rD', true, '\uFEFFfirst\r\nnext\nC\rD'])
 
+await verify('切档撤销后再次切档，重做仍可恢复混合行尾的正文', async () => {
+  const { editor, setMode } = window.__it
+  const raw = '\uFEFF甲\n\n乙\r\n丙'
+  editor.file.loadSession('/review/replay.md', raw)
+  await setMode('edit')
+  editor.focusBlock(editor.getSession().blocks[0].id)
+  editor.getCmView().dispatch({ changes: { from: 1, insert: '字' } })
+  await setMode('source')
+  const undone = editor.undo() && editor.file.captureSave().content
+  await setMode('read')
+  const clean = !editor.file.state().dirty
+  const redone = editor.redo() && editor.file.captureSave().content
+  await setMode('source')
+  return [undone, clean, redone, editor.undo() && editor.file.captureSave().content]
+}, ['\uFEFF甲\n\n乙\r\n丙', true, '\uFEFF甲字\n\n乙\r\n丙', '\uFEFF甲\n\n乙\r\n丙'])
+
+await verify('源码档挂载失败恢复编辑档、聚焦选区和撤销栈，允许直接重试', async () => {
+  const { editor, contentEl, setMode } = window.__it
+  editor.file.loadSession('/review/mount.md', 'abc\n\n第二段')
+  await setMode('edit')
+  const id = editor.getSession().blocks[0].id
+  editor.focusBlock(id)
+  editor.getCmView().dispatch({ changes: { from: 3, insert: 'd' }, selection: { anchor: 3, head: 1 } })
+  const append = contentEl.appendChild
+  const failure = new Error('mount')
+  contentEl.appendChild = function (child) {
+    if (child.classList.contains('source-doc-host')) throw failure
+    return append.call(this, child)
+  }
+  let failed = false
+  try {
+    await setMode('source')
+  } catch (error) {
+    if (error !== failure) throw error
+    failed = true
+  } finally {
+    delete contentEl.appendChild
+  }
+  const view = editor.getCmView()
+  const restored = [failed, editor.getViewMode(), editor.getSession().focusedId === id, !!view?.dom.isConnected,
+    view?.state.selection.main.anchor, view?.state.selection.main.head, editor.file.captureDraft()]
+  await setMode('source')
+  const retried = [editor.isSourceMode(), contentEl.querySelectorAll('.cm-editor').length]
+  return [restored, retried, editor.undo() && editor.file.captureDraft()]
+}, [[true, 'edit', true, true, 3, 1, 'abcd\n\n第二段'], [true, 1], 'abc\n\n第二段'])
+
+await verify('退出源码档时脏状态通知重开同路径，旧交接不再刷新新文档大纲', async () => {
+  const { editor, setMode } = window.__it
+  const path = '/review/reopen.md'
+  editor.file.loadSession(path, 'old')
+  await setMode('source')
+  const id = editor.getSession().sessionId
+  let outlines = 0
+  const stop = editor.subscribeView({
+    onModeChange() {}, refreshOutline() {}, resetOutline() {}, onStatus() {},
+    restoreReadingPosition() {}, scheduleRecordPosition() {},
+    renderOutline() { if (editor.getSession().sessionId !== id) outlines++ },
+    onDirty() { if (editor.getSession().sessionId === id) editor.file.loadSession(path, 'new') },
+  })
+  await setMode('edit')
+  stop()
+  return [outlines, editor.file.captureDraft(), editor.isSourceMode(), editor.getViewMode()]
+}, [1, 'new', false, 'edit'])
+
+await verify('快速往返三档后只保留最后一档的视图，空文档与混合行尾保存不变', async () => {
+  const { editor, setMode, contentEl } = window.__it
+  const inputs = ['\uFEFF一\r\n\r\n二', 'one\n\ntwo', 'ab\r\ncd\n\nef', '', '  \r\n']
+  const results = []
+  for (const raw of inputs) {
+    editor.file.loadSession('/review/round.md', raw)
+    await editor.render()
+    await Promise.all(Array.from({ length: 30 }, (_, i) => setMode(['source', 'edit', 'read'][i % 3])))
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    const nodes = contentEl.querySelectorAll(':scope > .block')
+    const blocks = editor.getSession().blocks
+    const ordered = nodes.length === blocks.length && blocks.every((b, i) => editor.getBlockElement(b.id) === nodes[i])
+    results.push([editor.getViewMode(), editor.file.captureSave().content === raw,
+      editor.file.state().dirty, ordered, contentEl.querySelectorAll('.cm-editor').length])
+  }
+  return results
+}, Array.from({ length: 5 }, () => ['read', true, false, true, 0]))
+
 await browser.close()

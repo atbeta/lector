@@ -16,6 +16,7 @@ function fixture() {
   const surface = {
     kind: 'blocks' as SurfaceKind,
     saveText: () => block.raw,
+    restoreWhole(text: string) { block.raw = text; return true },
     undoHistory: () => tryStep('surface.undo'),
     redoHistory: () => tryStep('surface.redo'),
   }
@@ -123,24 +124,55 @@ test('块原文被外部替换后旧历史永久失效，即便随后改回相�
 test('块表重建清理移除的块，换文件清空所有历史和切档基线', () => {
   const { editor, block, calls, detach } = fixture()
   detach()
-  editor.retain(new Set())
+  editor.retainBlocks(new Set())
   expect(editor.take(block)).toBeUndefined()
   detach()
   editor.beginMode('旧文档')
   editor.reset()
-  editor.settleMode()
-  expect(calls).toEqual(['clear'])
+  editor.captureMode().commit()
+  expect(calls).toEqual(['discard', 'clear', 'discard'])
   expect(editor.take(block)).toBeUndefined()
 })
 
 test('切档只为有改动的阶段记录进入时的原文', () => {
-  const { editor, block, calls } = fixture()
+  const { editor, block, calls, surface } = fixture()
+  surface.kind = 'source'
   editor.beginMode(block.raw)
-  editor.settleMode()
+  editor.captureMode().commit()
   block.raw = '丙'
-  expect(editor.settleMode()).toBe('丙')
-  editor.settleMode()
+  const snapshot = editor.captureMode()
+  expect(snapshot.text).toBe('丙')
+  snapshot.commit()
+  editor.captureMode().commit()
   block.raw = '丁'
-  editor.settleMode()
+  editor.captureMode().commit()
   expect(calls).toEqual(['snapshot 甲乙', 'snapshot 丙'])
+})
+
+test('放弃挂载不提交快照，成功后按旧承载保存原文并清理块操作', () => {
+  const { editor, block, calls, surface } = fixture()
+  editor.beginMode('初始')
+  const failed = editor.captureMode()
+  expect(failed.text).toBe('甲乙')
+  expect(calls).toEqual([])
+  const retry = editor.captureMode()
+  block.raw = '下一阶段'
+  surface.kind = 'source'
+  retry.commit()
+  editor.captureMode().commit()
+  expect(calls).toEqual(['snapshot 初始', 'discard', 'snapshot 甲乙'])
+})
+
+test('回放更新切档基线，失败的回放保留原基线', () => {
+  const { editor, block, calls, surface } = fixture()
+  surface.kind = 'source'
+  editor.beginMode(block.raw)
+  editor.restoreMode('恢复')
+  editor.captureMode().commit()
+  expect(calls).toEqual([])
+  surface.restoreWhole = () => false
+  editor.restoreMode('失败')
+  block.raw = '重新编辑'
+  editor.captureMode().commit()
+  expect(calls).toEqual(['snapshot 恢复'])
 })

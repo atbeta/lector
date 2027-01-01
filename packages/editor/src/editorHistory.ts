@@ -8,7 +8,7 @@ import { detachHistory, reusableHistory } from './cmHistory.ts'
 type Direction = 'undo' | 'redo'
 
 interface HistoryHost {
-  surface(): Pick<DocumentSurface, 'kind' | 'saveText' | 'undoHistory' | 'redoHistory'>
+  surface(): Pick<DocumentSurface, 'kind' | 'saveText' | 'restoreWhole' | 'undoHistory' | 'redoHistory'>
   operations: Pick<BlockOperations,
     | 'undoBlockOp' | 'undoModeSwitch' | 'redoFallback' | 'pushModeSwitchUndo'
     | 'clearUndo' | 'discardBlockOps' | 'setBlockRaw'
@@ -44,8 +44,10 @@ export function createEditorHistory({ surface, operations, findBlock, reveal, on
     return state
   }
 
-  function retain(ids: ReadonlySet<string>): void {
+  /** 只有继承身份的块能接回输入历史，结构操作持有旧对象，不能跨表回放。 */
+  function retainBlocks(ids: ReadonlySet<string>): void {
     for (const id of saved.keys()) if (!ids.has(id)) forget(id)
+    operations.discardBlockOps()
   }
 
   /** 不搬动焦点，直接在刚编辑过的块的 EditorState 上执行命令。 */
@@ -96,12 +98,28 @@ export function createEditorHistory({ surface, operations, findBlock, reveal, on
     modeStart = text
   }
 
-  /** 旧承载还在时结算，切档快照存的是进入该档时的原文。 */
-  function settleMode(): string {
-    const now = surface().saveText()
-    if (modeStart !== null && modeStart !== now) operations.pushModeSwitchUndo(modeStart)
-    modeStart = now
-    return now
+  /** 旧承载卸载前取存盘正文。交接成功才推进基线，挂载失败不能吞掉结构撤销。 */
+  function captureMode() {
+    const previous = surface()
+    const fromBlocks = previous.kind === 'blocks'
+    const text = previous.saveText()
+    return {
+      text,
+      commit() {
+        if (modeStart !== null && modeStart !== text) operations.pushModeSwitchUndo(modeStart)
+        modeStart = text
+        if (fromBlocks) operations.discardBlockOps()
+      },
+    }
+  }
+
+  /** 回放是新的切档基线。先更新再写正文，避免同步通知中切档把撤销当新编辑、清空重做。 */
+  function restoreMode(text: string): void {
+    const current = surface()
+    if (current.kind === 'large') return
+    const before = modeStart
+    modeStart = text
+    if (!current.restoreWhole(text)) modeStart = before
   }
 
   function reset(): void {
@@ -112,9 +130,9 @@ export function createEditorHistory({ surface, operations, findBlock, reveal, on
   }
 
   return {
-    remember, take, forget, retain, reset,
+    remember, take, forget, retainBlocks, reset,
     edited(id: string) { lastEditedId = id },
-    beginMode, settleMode, discardBlockOps: operations.discardBlockOps,
+    beginMode, captureMode, restoreMode,
     undo, redo, undoFallback, redoFallback,
   }
 }

@@ -47,9 +47,9 @@ function fixture(budget: 'normal' | 'bytes' | 'blocks' = 'normal') {
     },
     focus: { finalizeFocused() {}, release() {}, defocus() {} },
     history: {
-      settleMode: () => source.active ? source.text : serialize(session.blocks),
-      retain: ids => events.push('retain ' + [...ids].join(',')),
-      discardBlockOps() {}, reset() {},
+      captureMode: () => ({ text: source.active ? source.text : serialize(session.blocks), commit() {} }),
+      retainBlocks: ids => events.push('retain ' + [...ids].join(',')),
+      reset() {},
     },
   })
   const lifecycle = createDocumentLifecycle({

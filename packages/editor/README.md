@@ -95,7 +95,7 @@ IR 视图：未聚焦块自绘预览 DOM，聚焦块挂裸 CodeMirror 6 编该�
 
 ## 块表和磁盘基线
 
-- `blockTable.ts` 负责首屏建表与整篇重解析。只有原文和类型都相同的首尾块可沿用旧 id。重建后，`documentModes.ts` 依据返回的 id 集合清理预览缓存和块内历史。
+- `blockTable.ts` 负责首屏建表与整篇重解析。只有原文和类型都相同的首尾块可沿用旧 id。重建后，块表生命周期负责清理失效预览，`editorHistory.ts` 只接回保留 id 的输入历史并丢弃绑定旧块对象的结构操作。
 - `documentSession.ts` 校验保存回执并记录磁盘版本。`blockBaseline.ts` 用实际写出的快照更新各块基线。写盘期间继续编辑时，当前正文保持不变。
 - 块表顺序和 id 都与保存快照一致时，逐块判脏。结构有变化时，先比总长度，长度相同再逐片对照磁盘原文。撤销回磁盘内容后按当前块表重新建立干净基线。源码档由整篇 CM 独立判脏。
 
@@ -118,7 +118,7 @@ IR 视图：未聚焦块自绘预览 DOM，聚焦块挂裸 CodeMirror 6 编该�
 - `parseSchedule.ts` 控制时间片预算、滚动时的让出间隔和状态通知频率。暂停或取消会使旧回调失效。
 - `progressiveBlocks.ts` 试算首屏，按批次更新块表、尾部占位和磁盘基线。收尾时合并折叠块、拆分缩进附录，保留聚焦块以及编辑或保存过的不同原文。
 - `blockRenderer.ts` 管理块元素、绘制缓存、屏外占位和布局测量。普通时间片只追加尾部，文末定义引发的中段替换按块表顺序重新对齐 DOM。
-- `documentModes.ts` 在绘制开始时暂停解析，最后一轮屏外占位挂完才能恢复。切到源码档时用 `detach()` 保留预览，原文未改就接着解析。重建块表或换文档时取消旧解析任务。
+- `blockTable.ts` 的 `createBlockTableLifecycle` 在绘制开始时暂停解析，最后一轮屏外占位挂完才能恢复。切到源码档时用 `detach()` 保留预览，原文未改就接着解析。重建块表或换文档时取消旧解析任务。
 
 执行 `bun test progressiveParse progressiveBlocks` 验证调度、增量更新和解析收尾。浏览器会话测试另行检查长文的块顺序、存盘字节和跨文档焦点。
 
@@ -134,6 +134,12 @@ IR 视图：未聚焦块自绘预览 DOM，聚焦块挂裸 CodeMirror 6 编该�
 
 `editorViews.ts` 在首次加载文档前通过 `editor.subscribeView()` 接入视图更新。
 文件控制器单独订阅正文变更，刷新视图不会触发草稿写入。
+
+`viewMode.ts` 管理目标档位。失焦或通知期间再次选档时，只有最后一次选择发起交接。`documentModes.ts` 根据实际挂载情况交接正文。源码编辑器挂载失败时，恢复原档位、聚焦块和选区。
+
+`editorHistory.ts` 在旧承载卸载前读取存盘正文，交接成功后才提交切档快照。撤销或重做切档快照时同步更新切档基线，防止下一次切档把回放误记为新编辑。未修改源码时直接复用块表和分片进度。
+
+执行 `bun test viewMode documentLifecycle blockTable editorHistory` 验证档位、块表与历史。浏览器回归 `source-document-verify` 覆盖挂载失败重试、混合行尾和跨档重做。
 
 三条约束：
 

@@ -8,26 +8,42 @@ export function nextViewMode(mode: ViewMode): ViewMode {
 }
 
 /** 档位跟随编辑器，换文档时保留。顶栏、快捷键和文档加载共用同一套切档规则。 */
-export function createViewMode({ isLarge, defocus, render, onChange }: {
+export function createViewMode({ isLarge, sourceMounted, defocus, render, onChange }: {
   isLarge(): boolean
+  sourceMounted(): boolean
   defocus(): void
   render(): Promise<void>
   onChange(): void
 }) {
   let current: ViewMode = 'read'
+  let lastBlocks: 'read' | 'edit' = 'read'
+  let generation = 0
+
+  /** 换文档保留所选档位，但旧的失焦和通知不能再发起绘制。 */
+  function cancelTransition(): void {
+    generation++
+  }
 
   async function setViewMode(next: ViewMode): Promise<void> {
     if (current === next) return
-    // 大文件只允许源码档，整篇 CM 由加载流程挂载，不触发块渲染。
     const large = isLarge()
     if (large && next !== 'source') return
+    const ticket = ++generation
     const previous = current
+    const leavingEdit = lastBlocks === 'edit' && next === 'read' && !sourceMounted()
     current = next
-    // 只有编辑档能嵌入聚焦块。源码档由 render 统一交回正文，避免失焦再重画一次。
-    if (previous === 'edit' && next === 'read') defocus()
+    if (next !== 'source') lastBlocks = next
+
+    // 失焦和通知都可同步重入。只有最后一次选择负责交接正文。
+    if (leavingEdit) defocus()
+    if (ticket !== generation) return
     onChange()
-    if (!large && (next === 'source' || previous === 'source')) await render()
+    if (ticket !== generation || large) return
+    if (next === 'source' || previous === 'source' || sourceMounted()) await render()
   }
 
-  return { getViewMode: () => current, setViewMode }
+  return {
+    getViewMode: () => current, setViewMode, cancelTransition,
+    restoreBlockMode: () => setViewMode(lastBlocks),
+  }
 }

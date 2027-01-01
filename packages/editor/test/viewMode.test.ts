@@ -6,6 +6,7 @@ function fixture(render: () => Promise<void> = async () => {}) {
   let large = false
   const mode = createViewMode({
     isLarge: () => large,
+    sourceMounted: () => false,
     defocus: () => events.push('defocus'),
     onChange: () => events.push(mode.getViewMode()),
     render: () => {
@@ -63,4 +64,44 @@ test('大文件锁定源码档且不重画块，回到普通文档后可以切�
   mode.setLarge(false)
   await mode.setViewMode('edit')
   expect(mode.events).toEqual(['source', 'edit', 'render'])
+})
+
+test('档位通知中改选阅读，以实际源码挂载为准，只交接一次', async () => {
+  const events: string[] = []
+  let mounted = false
+  const mode = createViewMode({
+    isLarge: () => false,
+    sourceMounted: () => mounted,
+    defocus() { events.push('defocus') },
+    onChange() {
+      events.push(mode.getViewMode())
+      if (mode.getViewMode() === 'edit') void mode.setViewMode('read')
+    },
+    async render() {
+      mounted = mode.getViewMode() === 'source'
+      events.push(mounted ? 'mount' : 'unmount')
+    },
+  })
+  await mode.setViewMode('source')
+  await mode.setViewMode('edit')
+  expect(events).toEqual(['source', 'mount', 'edit', 'read', 'unmount'])
+  expect(mounted).toBe(false)
+})
+
+test('失焦期间重新切档或换文档，旧选择不再发通知和绘制', async () => {
+  const events: string[] = []
+  const mode = createViewMode({
+    isLarge: () => false,
+    sourceMounted: () => false,
+    defocus() { void mode.setViewMode('source') },
+    onChange() {
+      events.push(mode.getViewMode())
+      if (mode.getViewMode() === 'source') mode.cancelTransition()
+    },
+    async render() { events.push('render') },
+  })
+  await mode.setViewMode('edit')
+  await mode.setViewMode('read')
+  expect(mode.getViewMode()).toBe('source')
+  expect(events).toEqual(['edit', 'source'])
 })

@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { applyEncoding, createSourceDocument, isFocusableBlock, parseBlocks, serialize } from '@lector/core'
 import { rebaseBlocks, refreshBlockDirty } from '../src/blockBaseline.ts'
-import { openBlockTable, rebuildBlockTable } from '../src/blockTable.ts'
+import { createBlockTableLifecycle, openBlockTable, rebuildBlockTable } from '../src/blockTable.ts'
 import { createDocumentSession, documentVersion, resetSession } from '../src/documentSession.ts'
 import { acceptSave, captureBlockSave } from '../src/saveSnapshot.ts'
 
@@ -109,4 +109,41 @@ test('源码档保存时旧块表可与快照同版本，退回旧正文仍按�
   expect(refreshBlockDirty(session)).toBe(true)
   rebuildBlockTable(session, '新文')
   expect(refreshBlockDirty(session)).toBe(false)
+})
+
+test('只有最后一次绘制可恢复分片，卸载、换表和重置使旧回调失效', async () => {
+  const { session } = open('甲\n\n乙')
+  const done: (() => void)[] = []
+  const events: string[] = []
+  const table = createBlockTableLifecycle({
+    session,
+    renderer: {
+      render: async settle => { done.push(settle) },
+      detach: () => events.push('detach'),
+      forget: id => events.push('forget ' + id),
+      reset: () => events.push('reset'),
+    },
+    parsing: {
+      pause: () => events.push('pause'),
+      resume: () => events.push('resume'),
+      reset: () => events.push('cancel'),
+    },
+  })
+  await table.render()
+  await table.render()
+  done.shift()!()
+  expect(events.splice(0)).toEqual(['pause', 'pause'])
+  done.shift()!()
+  expect(events.splice(0)).toEqual(['resume'])
+  const [head, gap, tail] = session.blocks
+  await table.render()
+  table.detach()
+  await table.render()
+  const retained = table.replace('增补\n\n乙')
+  await table.render()
+  table.reset()
+  for (const stale of done) stale()
+  expect(retained).toEqual(new Set([gap!.id, tail!.id]))
+  expect(events).toEqual(['pause', 'pause', 'detach', 'pause', 'cancel', 'forget ' + head!.id,
+    'pause', 'cancel', 'reset'])
 })
