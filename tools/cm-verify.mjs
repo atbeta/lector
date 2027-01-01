@@ -143,9 +143,15 @@ await check('HTML 粘贴替换选区并可整笔撤销，代码块和无格式�
       paste(true, '<strong>甲</strong>', '甲'),
       paste(false, '<strong>甲</strong>', '甲'),
       paste(true, '<p>a b</p>', 'a   b'),
+      paste(true, '<strong>链接</strong>', 'https://example.org'),
+      paste(false, '<strong>链接</strong>', 'https://example.org'),
     ]
   })
-  assert.deepEqual(result, [['a**甲**c', 6, 'abc'], ['a甲c', 2, 'abc'], ['aa   bc', 6, 'abc']])
+  assert.deepEqual(result, [
+    ['a**甲**c', 6, 'abc'], ['a甲c', 2, 'abc'], ['aa   bc', 6, 'abc'],
+    ['a[b](https://example.org)c', 'a[b](https://example.org)'.length, 'abc'],
+    ['ahttps://example.orgc', 'ahttps://example.org'.length, 'abc'],
+  ])
 })
 
 await check('整篇两档共用查找与局部格式事务，已有链接只动选区，销毁后查找失效', async page => {

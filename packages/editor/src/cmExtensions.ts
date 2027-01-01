@@ -52,7 +52,8 @@ export function editorExtensions(
   deferHistory: DeferHistory,
 ): Extension {
   return [
-    config.language ?? markdown({ codeLanguages: languages }),
+    // 选词加链由 cmPaste 统一判断，避免内置处理器抢先改写代码块或选区。
+    config.language ?? markdown({ codeLanguages: languages, pasteURLAsLink: false }),
     config.lineNumbers ? lineNumbers() : [],
     history(),
     editorKeymap(config, deferHistory),
