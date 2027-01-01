@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { EditorState, type TransactionSpec } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
-import { createSourceDocument, parseBlocks } from '@lector/core'
+import { applyEncoding, createSourceDocument, parseBlocks } from '@lector/core'
 import { createActiveSurface } from '../src/activeSurface.ts'
 import { createBlockSurface } from '../src/blockSurface.ts'
 import { openBlockTable, rebuildBlockTable } from '../src/blockTable.ts'
@@ -12,10 +12,11 @@ import { acceptSave } from '../src/saveSnapshot.ts'
 function fixture(raw: string, view: EditorView | null = null, hooks: {
   mounted?(): boolean
   flush?(): void
+  changed?(): void
 } = {}) {
   const session = createDocumentSession()
   resetSession(session, createSourceDocument('/t/doc.md', raw, 0))
-  openBlockTable(session, parseBlocks(raw))
+  openBlockTable(session, parseBlocks(session.source!.text))
   if (view) session.focusedId = session.blocks[0]!.id
   const text = createBlockText(session)
   const events: string[] = []
@@ -23,6 +24,7 @@ function fixture(raw: string, view: EditorView | null = null, hooks: {
   function markDirty() {
     session.revision++
     events.push(surface.saveText())
+    hooks.changed?.()
   }
   const surface = createBlockSurface({
     session, text, contentEl: {} as HTMLElement,
@@ -34,10 +36,6 @@ function fixture(raw: string, view: EditorView | null = null, hooks: {
     },
     operations: {
       appendImageParagraph: md => { events.push('append ' + md) },
-      setBlockRaw(block, value) {
-        text.write(block, value)
-        markDirty()
-      },
     },
     markDirty,
     blocksMounted: () => hooks.mounted?.() ?? true,
@@ -228,4 +226,75 @@ test('旧查找目标在切档或同一路径重开后不能读取和批量替�
   expect(find.getBlocks()).toEqual([])
   expect(surface.saveText()).toBe('abc')
   expect(events).toEqual([])
+})
+
+test('统一 CRLF 文件的多行目标和批量替换使用内部行尾，编码时只还原一次', () => {
+  const { session, surface, find } = fixture('\uFEFF甲\r\n乙\r\n\r\n丙')
+  expect(surface.replaceText('甲\r\n乙', 'A\r\nB')).toBe(true)
+  find.replaceAll('(丙)', '$1\r\n丁', regex)
+  expect(surface.saveText()).toBe('A\nB\n\n丙\n丁')
+  expect(applyEncoding(session.source!, surface.saveText())).toBe('\uFEFFA\r\nB\r\n\r\n丙\r\n丁')
+})
+
+test('混合行尾只改目标切片，替换串里的回车和美元符号原样保留', () => {
+  const { surface, find } = fixture('甲\r\n乙\n\n丙\r丁')
+  expect(surface.replaceText('乙', 'A\r\n$&')).toBe(true)
+  find.replaceAll('丙', 'B\rC', regex)
+  expect(surface.saveText()).toBe('甲\r\nA\r\n$&\n\nB\rC\r丁')
+})
+
+test('块承载已卸载时不插入、不替换、不恢复旧正文', () => {
+  const { surface, events } = fixture('TOKEN', null, { mounted: () => false })
+  surface.insertAtCaret('new')
+  expect(surface.replaceText('TOKEN', 'new')).toBe(false)
+  expect(surface.restoreWhole('new')).toBe(false)
+  expect(surface.saveText()).toBe('TOKEN')
+  expect(events).toEqual([])
+})
+
+test('变更通知同步换文档后，单块、批量和整篇写入都不再绘制新会话', () => {
+  for (const edit of ['single', 'batch', 'whole']) {
+    const { surface, session, find, events } = fixture('TOKEN', null, {
+      changed() {
+        resetSession(session, createSourceDocument('/t/doc.md', 'new', 0))
+        openBlockTable(session, parseBlocks('new'))
+      },
+    })
+    if (edit === 'single') surface.replaceText('TOKEN', 'changed')
+    if (edit === 'batch') find.replaceAll('TOKEN', 'changed', regex)
+    if (edit === 'whole') surface.restoreWhole('changed')
+    expect(surface.saveText()).toBe('new')
+    expect(events).toEqual(['changed'])
+  }
+})
+
+test('排空后即使同值也要画出尾部，只有实际修改才清历史并通知一次', () => {
+  for (const replacement of ['TOKEN', 'new']) {
+    const { surface, session, events, invalidated } = fixture('TOKEN', null, {
+      flush() { openBlockTable(session, parseBlocks('TOKEN')) },
+    })
+    session.blocks[0]!.kind = 'pending'
+    expect(surface.replaceText('TOKEN', replacement)).toBe(true)
+    const changed = replacement !== 'TOKEN'
+    expect(events).toEqual(changed ? ['flush', 'new', 'render'] : ['flush', 'render'])
+    expect(invalidated).toEqual(changed ? [session.blocks[0]!.id] : [])
+    expect(session.revision).toBe(changed ? 1 : 0)
+  }
+})
+
+test('同一视图和选区仍存在时，卸载或重开也会取消先前捕获的粘贴', () => {
+  let mounted = true
+  const view = {
+    state: EditorState.create({ doc: 'abc' }),
+    dispatch(_spec: TransactionSpec): void { throw new Error('旧粘贴不应分派事务') },
+  } as EditorView
+  const { session, surface } = fixture('abc', view, { mounted: () => mounted })
+  const paste = surface.capturePaste()
+  expect(paste).not.toBeNull()
+  mounted = false
+  paste!('stale')
+  expect(surface.capturePaste()).toBeNull()
+  mounted = true
+  resetSession(session, createSourceDocument('/t/doc.md', 'abc', 0))
+  paste!('stale')
 })

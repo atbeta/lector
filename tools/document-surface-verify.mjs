@@ -111,4 +111,32 @@ await verify('源码档取快照后切回块档继续修改，旧回执不清脏
   return [first.content, old, second.content, latest, editor.file.captureDraft(), editor.file.state().dirty]
 }, ['\uFEFF甲\r\nfirst\n丙', 'dirty', '\uFEFF甲\r\nnext\n丙', 'clean', '\uFEFF甲\r\nnext\n丙', false])
 
+await verify('文末同值替换排空渐进解析，补画末块且不产生修订或草稿通知', async () => {
+  const { editor } = window.__it
+  const raw = ('a'.repeat(1000) + '\r\n\r\n').repeat(128) + 'TOKEN'
+  editor.file.loadSession('/review/pending.md', raw)
+  const session = editor.getSession()
+  const pending = session.blocks.at(-1).kind === 'pending'
+  let notices = 0
+  const stop = editor.file.onContentChange(() => { notices++ })
+  const found = editor.replaceInDocument('TOKEN', 'TOKEN')
+  await new Promise(resolve => requestAnimationFrame(resolve))
+  stop()
+  const last = session.blocks.at(-1)
+  return [pending, found, last.raw, !!editor.getBlockElement(last.id)?.isConnected,
+    notices, session.revision, session.dirty, editor.file.captureSave().content === raw]
+}, [true, true, 'TOKEN', true, 0, 0, false, true])
+
+await verify('块档多行目标按内部行尾定位，写盘时只补一次 BOM 和 CRLF', async () => {
+  const { editor, setMode } = window.__it
+  editor.file.loadSession('/review/newlines.md', '\uFEFF甲\r\n乙\r\n\r\n末段')
+  await setMode('edit')
+  const drafts = []
+  const stop = editor.file.onContentChange(() => drafts.push(editor.file.captureDraft()))
+  const replaced = editor.replaceInDocument('甲\r\n乙', 'A\r\nB')
+  stop()
+  const saved = editor.file.captureSave()
+  return [replaced, drafts, saved.content, saved.commit(saved.path, 2), editor.file.state().dirty]
+}, [true, ['\uFEFFA\r\nB\r\n\r\n末段'], '\uFEFFA\r\nB\r\n\r\n末段', 'clean', false])
+
 await browser.close()

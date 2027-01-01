@@ -13,7 +13,7 @@ interface ContentDeps {
   focusBlock(id: string): void
 }
 
-/** CM 历史和图片占位回写只同步原文。菜单、表格和任务操作另记一次可撤销的修改。 */
+/** 失焦块的 CM 历史回放只同步原文。菜单、表格和任务操作另记一次可撤销的修改。 */
 export function createBlockContent({
   text, isLive, applyBlockEdit, markDirty, invalidateBlock, focusBlock,
 }: ContentDeps) {
