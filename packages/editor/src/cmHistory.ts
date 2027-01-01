@@ -13,18 +13,22 @@ export function reusableHistory(saved: EditorState | undefined, raw: string): Ed
   return saved
 }
 
-/** 只接回正文、选区和历史字段。查找标记、语言、快捷键和更新监听都来自本次挂载。 */
-export function remountState(saved: EditorState | undefined, doc: string, extensions: Extension): EditorState {
-  const current = reusableHistory(saved, doc)
-  const history = current?.field(historyField, false)
-  if (!current || !history) return EditorState.create({ doc, extensions })
-
-  // 直接复用不可变字段，避免把全文和整个撤销栈序列化一遍。不要让初始化闭包持有旧状态。
-  const state = EditorState.create({
-    doc: current.doc,
-    selection: current.selection,
+/** 切档期间只保留不可变正文、选区和双向历史，释放旧视图的监听、装饰和语言扩展。 */
+export function detachHistory(state: EditorState, extensions: Extension = []): EditorState | undefined {
+  const history = state.field(historyField, false)
+  if (!history) return undefined
+  return EditorState.create({
+    doc: state.doc,
+    selection: state.selection,
     extensions: [historyField.init(() => history), extensions],
   })
+}
+
+/** 只有正文匹配时才能把历史接到本次挂载的扩展上。 */
+export function remountState(saved: EditorState | undefined, doc: string, extensions: Extension): EditorState {
+  const current = reusableHistory(saved, doc)
+  const state = current && detachHistory(current, extensions)
+  if (!state) return EditorState.create({ doc, extensions })
   // 即使两次输入相邻且只隔了几毫秒，切档后的第一笔也要能单独撤销。
   return state.update({ annotations: isolateHistory.of('after'), filter: false }).state
 }

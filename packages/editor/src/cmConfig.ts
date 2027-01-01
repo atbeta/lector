@@ -1,4 +1,4 @@
-import type { ChangeDesc, EditorState, Extension } from '@codemirror/state'
+import type { ChangeDesc, EditorState, Extension, Transaction } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 
 export interface CmSelection {
@@ -59,12 +59,12 @@ export interface EditorialConfig {
    */
   wholeDocument?: boolean
   /**
-   * 变更通知（不含文本）。
+   * 变更通知。整篇恢复时可从事务注解读取快照，不需要把正文转成字符串。
    *
    * 给了它就说明调用方要的是「变了」这个信号，不是整篇文本——整篇 toString 是
    * O(n) 复制，逐键调用会卡死。大文件与源码档都是整篇一份 CM，都走这条。
    */
-  onDocChanged?: (changes: ChangeDesc) => void
+  onDocChanged?: (changes: ChangeDesc, transactions: readonly Transaction[]) => void
   /**
    * 这块上次失焦时留下的状态。文档和 raw 一致才用，撤销栈因此能跨过切块。
    * 恢复时只搬正文、选区和历史字段，其余全部按本次挂法的

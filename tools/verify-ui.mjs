@@ -26,7 +26,7 @@ const TARGET = urlArg ?? `http://localhost:${PORT}/`
 const CI_SCRIPTS = new Set([
   'startup-verify', 'session-verify', 'bindings-verify', 'editor-chrome-verify', 'settings-verify', 'preview-verify',
   'block-renderer-verify', 'code-preview-verify', 'cm-verify', 'outline-verify', 'zoom-verify', 'sidebar-verify',
-  'window-chrome-verify', 'controls-verify', 'large-document-verify', 'find-verify',
+  'window-chrome-verify', 'controls-verify', 'large-document-verify', 'find-verify', 'source-document-verify',
 ])
 
 /** 顺序有意义：ui-verify 最全，挂在最前面，挂了也好先看见。 */
@@ -52,6 +52,7 @@ const SCRIPTS = [
   ['controls-verify', 'tools/controls-verify.mjs'],
   ['large-document-verify', 'tools/large-document-verify.mjs'],
   ['find-verify', 'tools/find-verify.mjs'],
+  ['source-document-verify', 'tools/source-document-verify.mjs'],
   ['block-indicator-verify', 'tools/block-indicator-verify.mjs'],
   ['source-dirty-verify', 'tools/source-dirty-verify.mjs'],
   ['source-parse-verify', 'tools/source-parse-verify.mjs'],

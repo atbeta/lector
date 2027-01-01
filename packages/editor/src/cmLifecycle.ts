@@ -38,8 +38,8 @@ export function createCmLifecycle(config: EditorialConfig, onChange: (text: stri
   function update(change: ViewUpdate) {
     if (disposed) return
     if (change.docChanged) {
-      // 源码档和大文件档都只传变更范围。大文件即使漏传回调也不能逐键复制全文。
-      if (config.onDocChanged) config.onDocChanged(change.changes.desc)
+      // 整篇编辑器直接使用变更范围和事务。大文件即使漏传回调也不能逐键复制全文。
+      if (config.onDocChanged) config.onDocChanged(change.changes.desc, change.transactions)
       else if (!config.largeDocument) onChange(change.state.doc.toString())
     }
     // 正文通知可能同步切走文档。旧选区不能覆盖新视图的浮条。

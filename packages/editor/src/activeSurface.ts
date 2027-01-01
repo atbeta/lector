@@ -22,7 +22,7 @@ export function createActiveSurface({ session, blocks, sourceEditor, large }: Su
     saveText: sourceEditor.saveText,
     isDirty: sourceEditor.isDirty,
     markSaved(snapshot) {
-      sourceEditor.markSaved(snapshot.text)
+      sourceEditor.markSaved(snapshot.text, sameVersion(session, snapshot))
       // 未离开源码档前块表仍停在挂载时。切回去时也要按实际写出的正文判脏。
       rebaseBlocks(session, snapshot)
     },

@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { EditorState, Facet, Transaction } from '@codemirror/state'
 import { history, redo, redoDepth, undo, undoDepth } from '@codemirror/commands'
-import { remountState, reusableHistory } from '../src/cmHistory.ts'
+import { detachHistory, remountState, reusableHistory } from '../src/cmHistory.ts'
 
 test('原文没变就还用原来的撤销栈', () => {
   let state = EditorState.create({ doc: '甲', extensions: [history()] })
@@ -95,4 +95,23 @@ test('切档前后的连续输入不能并成一笔撤销', () => {
   let text = ''
   undo({ state: next, dispatch: tr => { text = tr.newDoc.toString() } })
   expect(text).toBe('a')
+})
+
+test('卸载时只保留双向历史、选区和正文，不持有旧扩展；异文重挂拒绝旧历史', () => {
+  const marker = Facet.define<string>()
+  let state = EditorState.create({ doc: 'a\r\nb', extensions: [history(), marker.of('old')] })
+  state = state.update({ changes: { from: 0, insert: '1' }, selection: { anchor: 3, head: 1 } }).state
+  state = state.update({ changes: { from: 4, insert: '2' }, userEvent: 'input.paste' }).state
+  undo({ state, dispatch: tr => { state = tr.state } })
+  const saved = detachHistory(state)!
+  expect(saved.facet(marker)).toEqual([])
+  expect(saved.doc).toBe(state.doc)
+  expect(saved.selection.eq(state.selection)).toBe(true)
+  expect([undoDepth(saved), redoDepth(saved)]).toEqual([1, 1])
+  const same = remountState(saved, '1a\r\nb', [history(), marker.of('fresh')])
+  expect(same.facet(marker)).toEqual(['fresh'])
+  expect([undoDepth(same), redoDepth(same)]).toEqual([1, 1])
+  const other = remountState(saved, 'changed', history())
+  expect([undoDepth(other), redoDepth(other)]).toEqual([0, 0])
+  expect(detachHistory(EditorState.create())).toBeUndefined()
 })

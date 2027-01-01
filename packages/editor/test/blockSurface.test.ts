@@ -125,7 +125,7 @@ function activeFixture() {
       ...shared, isActive: () => mounted === 'source',
       text: () => sourceText, saveText: () => sourceText,
       replaceAll(raw) { sourceText = raw },
-      markSaved(text) { saved.push(text) },
+      markSaved(text, sameRevision) { saved.push(text, sameRevision) },
     },
     large: {
       ...shared, isActive: () => mounted === 'large',
@@ -145,7 +145,7 @@ test('块档开始保存，源码档接收回执时仍保留后续编辑', () =>
   session.revision++
   expect(acceptSave(session, snapshot, '/t/doc.md', 1)).toBe(true)
   surface().markSaved(snapshot)
-  expect(saved).toEqual(['old'])
+  expect(saved).toEqual(['old', false])
   expect(surface().saveText()).toBe('new')
 })
 
@@ -160,7 +160,7 @@ test('源码档写盘后回到挂载原文，旧块表必须和新磁盘基线�
   surface().restoreWhole('old')
   mount('blocks')
   expect(surface()).toBe(blocks)
-  expect(saved).toEqual(['new'])
+  expect(saved).toEqual(['new', true])
   expect(surface().isDirty()).toBe(true)
   surface().replaceText('old', 'new')
   expect(surface().isDirty()).toBe(false)

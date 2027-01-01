@@ -133,8 +133,8 @@ export function openSelectionBubble(sel: BubbleSelection, editor: EditorView): v
   }
 }
 
-export function closeSelectionBubble(): void {
-  close()
+export function closeSelectionBubble(owner?: EditorView): void {
+  if (!owner || owner === view) close()
 }
 
 /** 退出编辑态/换块时把浮条收干净（调用一次，返回解绑） */
