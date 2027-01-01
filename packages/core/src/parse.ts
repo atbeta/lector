@@ -627,10 +627,11 @@ function blockRootsOf(raw: string, defs?: import('./chunk.ts').DefinitionSet): u
   return parseBlockRootsUnrepaired(parsed)
     .map((node) => {
       const n = node as { type?: string; position?: { start?: { offset?: number }; end?: { offset?: number } } }
-      if (n.type !== 'table') return node
       const s = n.position?.start?.offset ?? 0
-      const e = n.position?.end?.offset ?? raw.length
+      // 补桩只帮助识别引用，不能让临时定义进入预览并抢在真实定义之前生效。
       if (s >= raw.length) return null
+      if (n.type !== 'table') return node
+      const e = n.position?.end?.offset ?? raw.length
       return repairTableMdast(raw.slice(s, Math.min(e, raw.length)), node)
     })
     .filter((n) => n !== null)

@@ -131,6 +131,7 @@ describe('单块重解析带定义集', () => {
     expect(defs.footnotes.has('a')).toBe(true)
     const alone = parseBlockRoots('见[^a]。', defs)
     expect(JSON.stringify(alone)).toContain('footnoteReference')
+    expect(alone).toHaveLength(1)
     expect(JSON.stringify(parseBlockRoots('见[^a]。'))).not.toContain('footnoteReference')
   })
 
@@ -142,6 +143,7 @@ describe('单块重解析带定义集', () => {
     })
     const flat = JSON.stringify(roots)
     expect(flat).toContain('linkReference')
+    expect(roots).toHaveLength(1)
     expect(flat).not.toContain('https://a.com')
   })
 })
