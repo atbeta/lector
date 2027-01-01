@@ -35,6 +35,7 @@ export async function startEditorApp(contentEl: HTMLElement) {
 
   await initSettings(signal)
   if (signal.aborted) return
+  if (editor.getSession().sessionId === sessionId) views.sidebar.refreshDefault()
   own(bindEditorLocale({ ...views, files, relabelWindowControls: controls.relabel }))
   own(mountSelectionBubble())
   own(mountLightbox())

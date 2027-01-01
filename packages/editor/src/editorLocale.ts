@@ -10,7 +10,7 @@ import type { Sidebar } from './sidebar.ts'
 interface LocaleHost {
   chrome: Pick<EditorChrome, 'relabel' | 'elements'>
   files: Pick<FileController, 'renderEmptyState'>
-  sidebar: Pick<Sidebar, 'isOpen' | 'el'>
+  sidebar: Pick<Sidebar, 'isOpen' | 'relabel'>
   outline: Pick<ReturnType<typeof createOutline>, 'renderOutline'>
   relabelWindowControls(): void
 }
@@ -22,7 +22,7 @@ export function bindEditorLocale({ chrome, files, sidebar, outline, relabelWindo
     chrome.relabel()
     relabelWindowControls()
     relabelLightbox()
-    sidebar.el.setAttribute('aria-label', t('outlineTitle'))
+    sidebar.relabel()
     const classes = document.documentElement.classList
     if (classes.contains('is-loading')) {
       chrome.elements.contentEl.querySelector('.loading-spinner')?.setAttribute('aria-label', t('loading'))

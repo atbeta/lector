@@ -157,7 +157,7 @@ html[data-shell='windows'] .mode-switch { border-radius: 6px; }
 /* 标题夹取区间：
  *   左侧 = 侧栏宽度（停靠时），右侧 = 操作区宽度（实测 128px）+ 一点呼吸。
  * 区间两端要落在「正文列」上，而不是窗口上——窗口居中在有侧栏时会偏左。
- * 左侧的 240px 必须与 sidebar.ts 的 SIDEBAR_W 一致，右侧与那排按钮的实际宽度一致；
+ * 左右边界由 chrome.ts 按正文与按钮的实际位置更新，
  * ui-verify 会断言标题中心与正文列中心的偏差。 */
 .titlebar-center {
   left: var(--titlebar-clamp-left, 88px);
@@ -795,7 +795,7 @@ html:not([data-mode='read']) .block:not(.gap) > .block-handle { display: flex; }
  * 停靠而非浮层：大纲属于文档本身，不是临时工具。
  * 停靠时正文所在的网格轨道变小并重新居中（grid-template-columns 带过渡）。
  * 窄窗口放不下「正文列 + 侧栏」也不退化成浮层——浮层会盖住正文；
- * 正文列有 max-width，挤一挤仍可读（取舍见 sidebar.ts 的 mode()）。 */
+ * 正文列有 max-width，挤一挤仍可读。 */
 .sidebar {
   /* 宽度把手的热区。它压在右边缘：绝对定位的锚点是 padding box，右边框那 1px 本就
      不在握把下，所以握把真正能白占的只有滑块外侧那 2px 透明内缩（见 base.css 的
@@ -858,6 +858,7 @@ html.no-doc #statusbar { display: none; }
   right: 0;
   bottom: 0;
   width: var(--sidebar-grip-w);
+  touch-action: none;
   z-index: 2;
   cursor: col-resize;
   outline-offset: -2px;

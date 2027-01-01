@@ -65,6 +65,18 @@ await verify('设置挂起时窗口控件可见，缓存恢复后只挂载一次
   assert.match(await page.title(), /blank.md/)
 })
 
+await verify('等待设置时已打开文档，迟到的宽列设置不再切换侧栏', async page => {
+  await page.keyboard.press('Control+n')
+  await page.waitForSelector('#content .cm-content')
+  const docked = () => page.evaluate(() => document.documentElement.classList.contains('sidebar-docked'))
+  assert.equal(await docked(), true)
+  await page.evaluate(() => window.finishSettings({ readingWidth: 1600 }))
+  await page.waitForSelector('.lightbox', { state: 'attached' })
+  assert.equal(await page.evaluate(() => document.documentElement.style.getPropertyValue('--reading-max-w')), '1600px')
+  assert.equal(await docked(), true)
+  assert.equal(await page.evaluate(() => localStorage.getItem('lector-sidebar')), null)
+})
+
 await verify('等待设置时已新建并输入，启动样例不得覆盖用户正文', async page => {
   await page.keyboard.press('Control+n')
   await page.waitForSelector('#content .cm-content')
