@@ -20,7 +20,8 @@ interface LargeDocumentDeps {
 /** 预检和首屏投影先确定是否锁定源码档。普通长文也能单独使用后台统计。 */
 export function createLargeDocument({ contentEl, getSourceText, onDirty, onScroll, onWordsReady }: LargeDocumentDeps) {
   const words = createLargeWordCount(onWordsReady)
-  let info = { bytes: 0, totalLines: 0, large: false }
+  const empty = { bytes: 0, totalLines: 0, large: false }
+  let info = empty
   let mounted: {
     editor: ReturnType<typeof mountLargeEditor>
     save: ReturnType<typeof createLargeSaveState>
@@ -30,19 +31,21 @@ export function createLargeDocument({ contentEl, getSourceText, onDirty, onScrol
     words.reset()
     const previous = mounted
     mounted = undefined
-    info = { bytes: 0, totalLines: 0, large: false }
+    info = empty
     previous?.editor.destroy()
   }
 
-  function configure(text: string, bytes: number): boolean {
-    destroy()
-    info = inspectDocument(text, bytes)
-    return info.large
-  }
-
-  function overBlockBudget(headBlocks: number, headEnd: number, totalLen: number): boolean {
-    info.large ||= projectedTooLarge(headBlocks, headEnd, totalLen)
-    return info.large
+  /** 先用原始字节数和连续行数预检，再按正文的首屏密度投影。超预算时不交出块表和解析器。 */
+  function prepareOpen<T extends { headBlocks: number; covered: number }>(
+    text: string, bytes: number, beginOpen: (text: string) => T,
+  ): T | null {
+    if (info !== empty) destroy()
+    const inspected = inspectDocument(text, bytes)
+    info = inspected
+    if (inspected.large) return null
+    const head = beginOpen(text)
+    inspected.large = projectedTooLarge(head.headBlocks, head.covered, text.length)
+    return inspected.large ? null : head
   }
 
   function mountLargeDocument() {
@@ -71,7 +74,7 @@ export function createLargeDocument({ contentEl, getSourceText, onDirty, onScrol
   }
 
   return {
-    configure, overBlockBudget, mountLargeDocument, destroy, saveText, markSaved,
+    prepareOpen, mountLargeDocument, destroy, saveText, markSaved,
     beginWordCount: () => words.start(getSourceText()),
     largeText: () => mounted?.editor.view.state.doc.toString() ?? getSourceText(),
     isActive: () => info.large,

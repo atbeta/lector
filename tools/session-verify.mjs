@@ -1124,7 +1124,39 @@ await verify('插入段落并保存后撤销，再次普通保存要写出撤销
   assert.deepEqual(result, [true, true, ['\uFEFF甲\r\n\r\n\r\n\r\n乙', '\uFEFF甲\r\n\r\n乙'], false])
 })
 
-await verify('空白文件排队的首次聚焦不能在切回阅读档后挂载编辑器', async page => {
+await verify('空白文件首帧前插入段落，输入应落在新段落', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files } = window.__it
+    files.loadSession('/review/empty.md', '')
+    const session = editor.getSession()
+    editor.operations.insertParagraphAfter(session.blocks[0].id)
+    const inserted = session.blocks.at(-1).id
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    editor.getCmView().dispatch({ changes: { from: 0, insert: '新段' } })
+    return [session.focusedId === inserted, editor.file.captureSave().content]
+  })
+  assert.deepEqual(result, [true, '\n\n新段'])
+})
+
+await verify('从源码档打开空白文件直接进入块编辑，不临时挂载整篇编辑器', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files, setMode, contentEl } = window.__it
+    files.loadSession('/review/previous.md', '旧文档')
+    await setMode('source')
+    const observer = new MutationObserver(() => {})
+    observer.observe(contentEl, { childList: true })
+    files.loadSession('/review/empty.md', '\uFEFF\r\n')
+    const transient = observer.takeRecords().some(record =>
+      [...record.addedNodes].some(node => node.classList?.contains('source-doc-host')))
+    observer.disconnect()
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    return [transient, editor.getViewMode(), contentEl.querySelectorAll('.cm-editor').length,
+      editor.getCmView()?.hasFocus, editor.file.captureSave().content, editor.file.state().dirty]
+  })
+  assert.deepEqual(result, [false, 'edit', 1, true, '\uFEFF\r\n', false])
+})
+
+await verify('空白文件首屏前切回阅读档不挂载编辑器', async page => {
   const result = await page.evaluate(async () => {
     const { editor, files, setMode } = window.__it
     files.loadSession('/review/empty.md', '')

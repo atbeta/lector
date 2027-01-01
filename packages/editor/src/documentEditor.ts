@@ -156,7 +156,7 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
   })
   const lifecycle = createDocumentLifecycle({
     session, contentEl, modes, large, parsing, refreshDirty, notifyView,
-    beginMode: history.beginMode, focusBlock: focus.focusBlock,
+    beginMode: history.beginMode,
   })
 
   const blockSurface = createBlockSurface({

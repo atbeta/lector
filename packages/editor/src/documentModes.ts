@@ -74,6 +74,17 @@ export function createDocumentModes(host: ModeHost) {
     if (current()) await blocks.render()
   }
 
+  /** 空白文档先选编辑档，首屏绘制直接挂载目标块。后续操作可随时接管焦点。 */
+  function renderInitial(emptyFocus: string | null): void {
+    const ticket = generation
+    if (emptyFocus !== null) {
+      session.focusedId = emptyFocus
+      void mode.setViewMode('edit')
+    }
+    // 从源码档切出已触发绘制，切档通知也可能重开文档。
+    if (ticket === generation) void render()
+  }
+
   function restoreBlocks(raw: string): void {
     generation++
     focus.release(false)
@@ -83,14 +94,18 @@ export function createDocumentModes(host: ModeHost) {
 
   /** 换文档直接释放，不把旧源码提交到新块表。 */
   function reset(): void {
+    const { sessionId } = session
     generation++
     mode.cancelTransition()
+    // 移除输入框或编辑器可能触发失焦，回调若已换文档，后续清理会误伤新会话。
     closeFindBar()
+    if (sessionId !== session.sessionId) return
     focus.release(false)
+    if (sessionId !== session.sessionId) return
     history.reset()
     blocks.reset()
-    sourceEditor.destroy(false)
+    if (sessionId === session.sessionId) sourceEditor.destroy(false)
   }
 
-  return { getViewMode: mode.getViewMode, setViewMode: mode.setViewMode, render, restoreBlocks, reset }
+  return { getViewMode: mode.getViewMode, setViewMode: mode.setViewMode, render, renderInitial, restoreBlocks, reset }
 }

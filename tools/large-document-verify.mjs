@@ -69,8 +69,11 @@ await verify('投影超预算后重复挂载保留输入、查找和同一视图
   let scrolls = 0
   let edits = 0
   const large = createLarge('abc', { onScroll: () => scrolls++, onDirty: () => edits++ })
-  const initial = large.configure('abc', 3)
-  const projected = large.overBlockBudget(2000, 10000, 1000000)
+  let samples = 0
+  const head = large.prepareOpen('abc', 3, () => {
+    samples++
+    return { headBlocks: 50001, covered: 1 }
+  })
   large.mountLargeDocument()
   const view = large.getView()
   view.dispatch({ changes: { from: 3, insert: '!' } })
@@ -78,20 +81,20 @@ await verify('投影超预算后重复挂载保留输入、查找和同一视图
   large.revealFind([{ start: 0, end: 3 }], 0)
   const hit = !!view.dom.querySelector('.find-hit--current')
   large.clearFind()
-  const before = [initial, projected, mounted(), view === large.getView(), large.saveText(), edits,
+  const before = [samples, head, large.isActive(), mounted(), view === large.getView(), large.saveText(), edits,
     large.isDirty(), hit, !!view.dom.querySelector('.find-hit')]
   view.scrollDOM.dispatchEvent(new Event('scroll'))
-  large.configure('new', 3)
+  large.prepareOpen('new', 3, value => ({ headBlocks: 1, covered: value.length }))
   view.scrollDOM.dispatchEvent(new Event('scroll'))
   const after = [mounted(), scrolls, large.isDirty(), large.getView(), large.isActive()]
   large.destroy()
   large.destroy()
   return [before, after, mounted()]
-}, [[false, true, active, true, 'abc!', 1, true, true, false], [empty, 1, false, null, false], empty])
+}, [[1, null, true, active, true, 'abc!', 1, true, true, false], [empty, 1, false, null, false], empty])
 
 await verify('提示条挂载失败时撤销编辑器和样式，重试只挂一份', () => {
   const large = createLarge('content')
-  large.configure('content', 22000000)
+  large.prepareOpen('content', 22000000, () => { throw Error('unexpected parse') })
   const append = document.body.appendChild
   document.body.appendChild = function (node) {
     if (node.classList?.contains('large-file-bar')) throw new Error('notice failure')
@@ -165,15 +168,15 @@ await verify('后台统计只通知当前文档，完成通知中可直接重开
       results.push(large.getInfo().words)
       if (results.length === 1) {
         text = 'next'
-        large.configure(text, 4)
+        large.prepareOpen(text, 4, value => ({ headBlocks: 1, covered: value.length }))
         large.beginWordCount()
       } else finished.resolve()
     },
   })
-  large.configure(text, 22000000)
+  large.prepareOpen(text, 22000000, () => { throw Error('unexpected parse') })
   large.mountLargeDocument()
   text = 'new file'
-  large.configure(text, 22000000)
+  large.prepareOpen(text, 22000000, () => { throw Error('unexpected parse') })
   large.mountLargeDocument()
   const pending = large.getInfo().words
   await Promise.race([finished.promise, new Promise((_, reject) => setTimeout(() => reject(Error('timeout')), 3000))])

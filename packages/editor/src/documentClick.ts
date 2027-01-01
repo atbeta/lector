@@ -11,6 +11,8 @@ export function createDocumentClickHandler(editor: ClickEditor, menus: Pick<Docu
   return (event: MouseEvent) => {
     const target = event.target
     if (!(target instanceof Element)) return
+    // 「新建」可能在点击冒泡到正文前已换掉空态。旧按钮的点击不能让新段落失焦。
+    if (event.currentTarget instanceof Element && !event.currentTarget.contains(target)) return
     const handle = target.closest<HTMLElement>('.block-handle')
     if (handle) {
       event.preventDefault()
