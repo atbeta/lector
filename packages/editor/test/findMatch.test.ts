@@ -96,3 +96,17 @@ describe('替换', () => {
     expect(replaceFind('abc', '([', 'x', O({ regex: true }), true)).toBe('abc')
   })
 })
+
+test('正则替换仅处理计数中的非空命中，首处替换不会落在零宽前缀上', () => {
+  const opts = O({ regex: true })
+  expect(replaceFind('baaaba', 'a*', 'X', opts, true)).toBe('bXbX')
+  expect(replaceFind('baaaba', 'a*', 'X', opts, false)).toBe('bXba')
+  expect(replaceFind('bbb', 'a*', 'X', opts, true)).toBe('bbb')
+  expect(replaceFind('ba', '(?=b)|(?<=b)a', 'X', opts, false)).toBe('bX')
+})
+
+test('正则保留命名捕获和原生替换串，字面量替换保留所有美元符号', () => {
+  const to = '$<run>-$1-$&-$$'
+  expect(replaceFind('baa', '(?<run>a*)', to, O({ regex: true }), true)).toBe('baa-aa-aa-$')
+  expect(replaceFind('baa', 'aa', to, O(), true)).toBe('b' + to)
+})

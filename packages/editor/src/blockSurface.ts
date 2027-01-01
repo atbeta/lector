@@ -6,7 +6,7 @@ import type { DocumentSession } from './documentSession.ts'
 import {
   captureViewPaste, insertIntoView, replaceInView, type BlockFindHost, type DocumentSurface,
 } from './documentSurface.ts'
-import { replaceFind } from './findMatch.ts'
+import { planFindReplacement } from './findReplace.ts'
 import type { createFocusedBlock } from './focusedBlock.ts'
 
 interface BlockSurfaceDeps {
@@ -31,12 +31,7 @@ export function createBlockSurface({
     getBlocks: () => session.blocks,
     scrollTo,
     replaceAll(from, to, opts) {
-      if (session.blocks.some(b => b.kind === 'pending')) return
-      const changes = new Map<BlockView, string>()
-      for (const block of session.blocks) {
-        const raw = replaceFind(block.raw, from, to, opts, true)
-        if (raw !== block.raw) changes.set(block, raw)
-      }
+      const changes = planFindReplacement(session.blocks, from, to, opts)
       if (!changes.size) return
       text.writeBatch(changes)
       for (const block of changes.keys()) focus.invalidate(block.id)

@@ -218,7 +218,7 @@ export function createSourceEditor({
     markSaved,
     isActive: () => cm !== null,
     getView: () => cm?.view ?? null,
-    revealFind: (hits: FindMatch[], current: number) => cm?.applyFind(hits, current),
+    revealFind: (hits: FindMatch[], current: number, scroll?: boolean) => cm?.applyFind(hits, current, scroll),
     clearFind: () => cm?.clearFind(),
   }
 }

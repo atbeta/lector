@@ -33,10 +33,10 @@ export const findHitField = StateField.define<DecorationSet>({
   provide: (f) => EditorView.decorations.from(f),
 })
 
-export function applyFindHits(view: EditorView, hits: FindMatch[], current: number): void {
+export function applyFindHits(view: EditorView, hits: FindMatch[], current: number, scroll = true): void {
   const hit = hits[current]
   view.dispatch({
-    effects: hit
+    effects: hit && scroll
       ? [setHits.of({ hits, current }), EditorView.scrollIntoView(hit.start, { y: 'center' })]
       : setHits.of({ hits, current }),
   })

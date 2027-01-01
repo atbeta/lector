@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'bun:test'
-import { EditorState, Facet } from '@codemirror/state'
+import { EditorState, Facet, type TransactionSpec } from '@codemirror/state'
 import { undoDepth } from '@codemirror/commands'
 import { editorExtensions } from '../src/cmExtensions.ts'
-import { findHitField } from '../src/cmFind.ts'
+import type { EditorView } from '@codemirror/view'
+import { applyFindHits, clearFindHits, findHitField } from '../src/cmFind.ts'
 import type { EditorialConfig } from '../src/cmConfig.ts'
 
 /** 直接走生产装配。手工按 wholeDocument 选择字段会绕过本来要检查的条件。 */
@@ -37,4 +38,27 @@ describe('CodeMirror 扩展装配', () => {
     expect(undoDepth(state.update({ changes: { from: 0, insert: 'x' } }).state)).toBe(1)
     expect(make({}).facet(marker)).toEqual([])
   })
+})
+
+test('整篇查找静默刷新只更新装饰，主动导航额外发出滚动效果，两者均保留选区和历史', () => {
+  let state = make({ wholeDocument: true })
+  const selection = state.selection
+  const effectCounts: number[] = []
+  const view = {
+    dispatch(spec: TransactionSpec) {
+      const tr = state.update(spec)
+      effectCounts.push(tr.effects.length)
+      state = tr.state
+    },
+  } as EditorView
+  const hits = [{ start: 2, end: 10 }, { start: 13, end: 21 }]
+  applyFindHits(view, hits, 1, false)
+  expect(state.field(findHitField).size).toBe(2)
+  applyFindHits(view, hits, 0)
+  expect(state.field(findHitField).size).toBe(2)
+  clearFindHits(view)
+  expect(state.field(findHitField).size).toBe(0)
+  expect(effectCounts).toEqual([1, 2, 1])
+  expect(state.selection.eq(selection)).toBe(true)
+  expect(undoDepth(state)).toBe(0)
 })

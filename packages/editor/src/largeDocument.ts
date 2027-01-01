@@ -78,7 +78,7 @@ export function createLargeDocument({ contentEl, getSourceText, onDirty, onScrol
     isDirty: () => mounted?.save.isDirty() ?? false,
     getView: () => mounted?.editor.view ?? null,
     getInfo: () => ({ bytes: info.bytes, totalLines: info.totalLines, words: words.read() }),
-    revealFind: (hits: FindMatch[], current: number) => mounted?.editor.applyFind(hits, current),
+    revealFind: (hits: FindMatch[], current: number, scroll?: boolean) => mounted?.editor.applyFind(hits, current, scroll),
     clearFind: () => mounted?.editor.clearFind(),
   }
 }

@@ -52,13 +52,34 @@ const MAX_PATTERN = 200
  */
 const NESTED_QUANTIFIER = /\([^()]*(?:[+*?]|\{\d+,?\d*\})[^()]*\)\s*(?:[+*?]|\{\d+,?\d*\})/
 
-function escapeRegExp(s: string): string {
+export function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+// 原生 replace 也会调用 exec。两条路径都跳过零宽命中，保留原生捕获组和替换串语义。
+class NonEmptyPattern extends RegExp {
+  constructor(source: string, flags: string, private readonly firstOnly = false) {
+    super(source, flags)
+  }
+
+  override exec(text: string): RegExpExecArray | null {
+    if (this.firstOnly && this.lastIndex > 0) {
+      this.lastIndex = 0
+      return null
+    }
+    let match = super.exec(text)
+    while (match && !match[0].length) {
+      if (!this.global) return null
+      this.lastIndex++
+      match = super.exec(text)
+    }
+    return match
+  }
 }
 
 export type CompiledFind =
   /** `re` 供替换用：JS 的 String.replace 会原生展开 $1/$&，自己拼反而容易漏 */
-  | { ok: true; find: (text: string) => FindMatch[]; re: RegExp }
+  | { ok: true; multiline: boolean; find: (text: string) => FindMatch[]; re: RegExp }
   | { ok: false; error: FindError }
 
 /**
@@ -81,24 +102,21 @@ export function compileFind(query: string, opts: FindOptions): CompiledFind {
 
   let re: RegExp
   try {
-    re = new RegExp(source, opts.caseSensitive ? 'g' : 'gi')
+    const flags = opts.caseSensitive ? 'g' : 'gi'
+    re = opts.regex ? new NonEmptyPattern(source, flags) : new RegExp(source, flags)
   } catch {
     return { ok: false, error: 'invalid-regex' }
   }
 
   return {
     ok: true,
+    multiline: opts.regex || query.includes('\n'),
     re,
     find: (text: string): FindMatch[] => {
       const out: FindMatch[] = []
       re.lastIndex = 0
       let m: RegExpExecArray | null
       while ((m = re.exec(text)) !== null) {
-        // 零宽命中（如 a* 在无 a 处）：不推进就会死循环
-        if (m[0].length === 0) {
-          re.lastIndex += 1
-          continue
-        }
         out.push({ start: m.index, end: m.index + m[0].length })
         if (out.length >= MAX_MATCHES) break
       }
@@ -126,9 +144,12 @@ export interface LineSource {
  * 正则或查询本身含换行才拼一次全文——这两种本来就可能跨行。
  */
 export function findInLineSource(source: LineSource, query: string, opts: FindOptions): FindMatch[] {
-  const c = compileFind(query, opts)
+  return scanLineSource(source, compileFind(query, opts))
+}
+
+export function scanLineSource(source: LineSource, c: CompiledFind): FindMatch[] {
   if (!c.ok) return []
-  if (opts.regex || query.includes('\n')) {
+  if (c.multiline) {
     let text = ''
     for (let i = 1; i <= source.lines; i++) {
       if (i > 1) text += '\n'
@@ -158,12 +179,14 @@ export function replaceFind(
   opts: FindOptions,
   all: boolean,
 ): string {
+  return createReplacement(query, to, opts, all)(text)
+}
+
+/** 一批块只编译一次。字面量里的 $ 不参与替换串展开。 */
+export function createReplacement(query: string, to: string, opts: FindOptions, all = true) {
   const c = compileFind(query, opts)
-  if (!c.ok || !c.find(text).length) return text
-  // 正则模式：替换串里的 $1 / $& 交给 JS 原生展开（这是用户的预期）。
-  // 字符串模式：$ 是普通字符，必须转义，否则「替换成 $5」会被当成捕获组而丢失。
+  if (!c.ok) return (text: string) => text
   const repl = opts.regex ? to : to.replace(/\$/g, '$$$$')
-  if (all) return text.replace(c.re, repl)
-  // 只替换第一处：把全局标志摘掉，String.replace 对非全局正则天然只换一处
-  return text.replace(new RegExp(c.re.source, c.re.flags.replace('g', '')), repl)
+  const pattern = all ? c.re : new NonEmptyPattern(c.re.source, c.re.flags, true)
+  return (text: string) => text.replace(pattern, repl)
 }

@@ -2,7 +2,7 @@ import type { EditorView } from '@codemirror/view'
 import { createEditorHistory } from './editorHistory.ts'
 import { createFocusedBlock } from './focusedBlock.ts'
 import { setCurrentMdPath } from './asset.ts'
-import { findBar, closeFindBar, refreshFindBar } from './findBar.ts'
+import { findBar, closeFindBar, refreshFindBar, paintFindBlock } from './findBar.ts'
 import { showToast } from './feedback.ts'
 import { createEditorChanges, type EditorViewObserver } from './editorChanges.ts'
 import { createBlockRenderer } from './blockRenderer.ts'
@@ -85,6 +85,7 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
     session, contentEl, getViewMode: () => modes.getViewMode(), blocksMounted,
     mountFocused: (el, host, block) => focus.mountFocused(el, host, block),
     settings: previewSettings(),
+    onBlockPaint: block => paintFindBlock(contentEl, block),
     onShellsDone: () => notifyView('renderOutline'),
   })
 
@@ -99,7 +100,7 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
       if (paint && changed) void render()
       else if (paint) notifyView('renderOutline')
       refreshDirty()
-      refreshFindBar()
+      refreshFindBar(contentEl)
     },
   })
 
@@ -148,7 +149,7 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
 
   const modes = createDocumentModes({
     session, sourceEditor, renderer, parsing, history, focus,
-    isLarge: large.isActive, closeFindBar, refreshDirty, notifyView,
+    isLarge: large.isActive, closeFindBar: () => closeFindBar(contentEl), refreshDirty, notifyView,
   })
   const lifecycle = createDocumentLifecycle({
     session, contentEl, modes, large, parsing, refreshDirty, notifyView,
@@ -187,10 +188,6 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
   }
 
   function openFind() {
-    if (document.querySelector('.find-bar')) {
-      document.querySelector<HTMLInputElement>('.find-input')?.focus()
-      return
-    }
     // 整篇 CM（源码档 / 大文件档）走它的源码查找：装饰 + 上一个/下一个，不做替换。
     const target = surface().findTarget()
     if (!target) {
@@ -198,7 +195,7 @@ export function createDocumentEditor({ contentEl }: { contentEl: HTMLElement }):
       showToast(t('findLargeUnavailable'))
       return
     }
-    findBar(target)
+    findBar(target, contentEl, onContentChange)
   }
 
   function onSaved(pathChanged: boolean): void {

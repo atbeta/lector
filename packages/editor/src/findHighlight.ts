@@ -15,7 +15,10 @@
  *   3. 拆/装都要成对：clear 用 replaceChild + normalize 把文本合回去。
  */
 
-import { compileFind, type FindOptions } from './findMatch.ts'
+import type { FindHost } from './documentSurface.ts'
+import type { CompiledFind } from './findMatch.ts'
+import { blockOccurrence } from './findNavigation.ts'
+import type { FindResults } from './findResults.ts'
 
 const HIT = 'find-hit'
 const CURRENT = 'find-hit--current'
@@ -48,27 +51,18 @@ function textNodes(root: HTMLElement): Text[] {
 
 /** 拆掉所有命中标记，文本复原（查找关闭、查询清空、文档重绘前都要调） */
 export function clearFindHighlight(root: HTMLElement): void {
-  for (const mark of [...root.querySelectorAll(`mark.${HIT}`)]) {
+  const parents = new Set<Node>()
+  for (const mark of root.querySelectorAll(`mark.${HIT}`)) {
     const parent = mark.parentNode
     if (!parent) continue
     parent.replaceChild(document.createTextNode(mark.textContent ?? ''), mark)
-    parent.normalize()
+    parents.add(parent)
   }
+  for (const parent of parents) parent.normalize()
 }
 
-/**
- * 标记当前文档里所有命中。返回标记到的数量。
- *
- * 走**统一匹配器**（findMatch.ts）：高亮的命中集合必须和计数、替换完全一致，
- * 否则会出现「计数说 3 处、只标出 2 处」这种谁也说不清的问题——
- * 而这类不一致在字符串模式下看不出来，一开正则/全词就冒出来。
- */
-export function applyFindHighlight(root: HTMLElement, query: string, opts: FindOptions): number {
-  clearFindHighlight(root)
-  if (!query) return 0
-  const c = compileFind(query, opts)
-  if (!c.ok) return 0
-  let hits = 0
+function markMatches(root: HTMLElement, c: CompiledFind) {
+  if (!c.ok) return
   for (const node of textNodes(root)) {
     const text = node.nodeValue ?? ''
     const found = c.find(text)
@@ -81,24 +75,62 @@ export function applyFindHighlight(root: HTMLElement, query: string, opts: FindO
       mark.className = HIT
       mark.textContent = text.slice(h.start, h.end)
       frag.appendChild(mark)
-      hits++
       cursor = h.end
     }
     frag.appendChild(document.createTextNode(text.slice(cursor)))
     node.parentNode?.replaceChild(frag, node)
   }
-  return hits
 }
 
-/**
- * 把某个块里第 nth 个命中标成「当前」，并滚动到它。
- * 滚动用 scrollIntoView 的 center：命中可能贴着视口边缘，居中才看得清上下文。
- */
-export function focusFindHit(blockEl: HTMLElement, nth: number): boolean {
-  for (const m of blockEl.querySelectorAll(`mark.${CURRENT}`)) m.classList.remove(CURRENT)
-  const hit = blockEl.querySelectorAll(`mark.${HIT}`)[nth]
-  if (!hit) return false
-  hit.classList.add(CURRENT)
-  hit.scrollIntoView({ block: 'center', behavior: 'auto' })
-  return true
+/** 主动导航只滚一次。后台重算和屏外块补绘只同步标记，保留阅读位置。 */
+export function createFindHighlights(root: HTMLElement, host: FindHost) {
+  let painted: FindResults | null = null
+  let target: ReturnType<typeof blockOccurrence> = null
+  let current: Element | null = null
+
+  function markCurrent(block: HTMLElement) {
+    if (!target || block.dataset.blockId !== target.id) return
+    current = block.querySelectorAll(`mark.${HIT}`)[target.nth] ?? null
+    current?.classList.add(CURRENT)
+  }
+
+  function paintBlock(block: HTMLElement) {
+    if (!painted?.blocks.has(block.dataset.blockId!)) return
+    markMatches(block, painted.pattern)
+    markCurrent(block)
+  }
+
+  function reveal(scrollTo: (id: string) => void) {
+    // 链接地址等源码命中可能没有对应的可见文本，退回到块定位。
+    if (current) current.scrollIntoView({ block: 'center', behavior: 'auto' })
+    else if (target) scrollTo(target.id)
+  }
+
+  function sync(results: FindResults, cursor: number, scroll: boolean) {
+    if (host.kind === 'source') {
+      if (results.total) host.reveal(results.hits, cursor, scroll)
+      else host.clear()
+      return
+    }
+    current?.classList.remove(CURRENT)
+    current = null
+    target = blockOccurrence(results, cursor)
+    if (painted !== results) {
+      clearFindHighlight(root)
+      painted = results
+      if (target) root.querySelectorAll<HTMLElement>('.block[data-block-id]').forEach(paintBlock)
+    } else if (target) {
+      const block = root.querySelector<HTMLElement>(`.block[data-block-id="${CSS.escape(target.id)}"]`)
+      if (block) markCurrent(block)
+    }
+    if (scroll) reveal(host.scrollTo)
+  }
+
+  function clear() {
+    if (host.kind === 'source') host.clear()
+    else clearFindHighlight(root)
+    painted = target = current = null
+  }
+
+  return { sync, paintBlock, clear }
 }

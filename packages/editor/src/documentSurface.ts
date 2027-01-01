@@ -31,7 +31,7 @@ export interface BlockFindHost {
 export interface SourceFindHost {
   kind: 'source'
   getDoc(): LineSource
-  reveal(hits: FindMatch[], current: number): void
+  reveal(hits: FindMatch[], current: number, scroll?: boolean): void
   clear(): void
 }
 
@@ -75,7 +75,7 @@ export interface WholeDocumentSurfaceDeps {
   isDirty(): boolean
   markSaved(snapshot: SaveSnapshot): void
   /** 查找高亮的落地，两个承载各有一份实现。 */
-  revealFind(hits: FindMatch[], current: number): void
+  revealFind(hits: FindMatch[], current: number, scroll?: boolean): void
   clearFind(): void
   /** 切档撤销的落点：源码档 replaceAll，大文件档恒 false。 */
   restoreWhole(raw: string): boolean
@@ -153,8 +153,12 @@ export function createWholeDocumentSurface(deps: WholeDocumentSurfaceDeps): Docu
       return {
         kind: 'source',
         getDoc: () => view.state.doc,
-        reveal: (hits, current) => deps.revealFind(hits, current),
-        clear: () => deps.clearFind(),
+        reveal(hits, current, scroll) {
+          if (deps.view() === view) deps.revealFind(hits, current, scroll)
+        },
+        clear() {
+          if (deps.view() === view) deps.clearFind()
+        },
       }
     },
     // CM 自己的历史还有就先走它；见底了才轮到块级操作 / 切档快照。

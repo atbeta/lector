@@ -13,7 +13,7 @@ export { remountState, reusableHistory } from './cmHistory.ts'
 export interface CmHandle {
   view: EditorView
   destroy: () => void
-  applyFind: (hits: FindMatch[], current: number) => void
+  applyFind: (hits: FindMatch[], current: number, scroll?: boolean) => void
   clearFind: () => void
 }
 
@@ -35,8 +35,8 @@ export function mountEditor(
       lifetime.dispose()
       view.destroy()
     },
-    applyFind(hits, current) {
-      if (!lifetime.disposed && config.wholeDocument) applyFindHits(view, hits, current)
+    applyFind(hits, current, scroll) {
+      if (!lifetime.disposed && config.wholeDocument) applyFindHits(view, hits, current, scroll)
     },
     clearFind() {
       if (!lifetime.disposed && config.wholeDocument) clearFindHits(view)

@@ -18,6 +18,7 @@ interface BlockRenderHost {
   getViewMode(): ViewMode
   blocksMounted(): boolean
   mountFocused(el: HTMLElement, host: HTMLElement, block: BlockView): void
+  onBlockPaint?(el: HTMLElement): void
   onShellsDone(): void
 }
 
@@ -110,6 +111,7 @@ export function createBlockRenderer(host: BlockRenderHost) {
     elements.paint(el, block, block.id === session.focusedId)
     const paint = lastPaint.remember(block)
     markWideTables(el)
+    host.onBlockPaint?.(el)
     restore?.()
 
     // 分片尾部、屏外占位与刚失焦的块不一定走过整篇公式预热。只补当前这块，
