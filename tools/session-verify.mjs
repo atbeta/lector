@@ -1408,6 +1408,44 @@ await verify('图片占位在未解析尾部时先完成解析再写回，重画
   assert.deepEqual(result, ['pending', true, false, true, false])
 })
 
+await verify('统一 CRLF 的文件恢复混合行尾草稿，两档保存都只还原一次换行', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files, setMode, saveCalls } = window.__it
+    const checks = []
+    for (const mode of ['edit', 'source']) {
+      files.loadSession('/review/draft.md', '\uFEFFdisk\r\n', 1)
+      await setMode(mode)
+      const restored = editor.file.restoreDraft('甲\r\n乙\n丙\r丁')
+      const draft = editor.file.captureDraft()
+      const saved = await files.persistToDisk()
+      checks.push([restored, draft, saveCalls.at(-1).text, saved, editor.file.state().dirty])
+    }
+    return checks
+  })
+  const expected = '\uFEFF甲\r\n乙\r\n丙\r\n丁'
+  assert.deepEqual(result, Array(2).fill([true, expected, expected, true, false]))
+})
+
+await verify('保存中通知重开同路径，旧快照不能发起写盘', async page => {
+  const result = await page.evaluate(async () => {
+    const { editor, files, saveCalls } = window.__it
+    const path = '/review/reentrant.md'
+    files.loadSession(path, '旧正文', 1)
+    editor.replaceInDocument('旧正文', '旧修改')
+    const stop = editor.subscribeView({
+      onModeChange() {}, refreshOutline() {}, onDirty() {}, resetOutline() {}, renderOutline() {},
+      restoreReadingPosition() {}, scheduleRecordPosition() {},
+      onStatus() {
+        if (editor.file.state().saving) files.loadSession(path, '新正文', 1)
+      },
+    })
+    const saved = await files.persistToDisk()
+    stop()
+    return [saved, saveCalls.length, editor.file.captureDraft(), editor.file.state().saving]
+  })
+  assert.deepEqual(result, [false, 0, '新正文', false])
+})
+
 await verify('恢复草稿保留磁盘基线，切档再存盘', async page => {
   await page.evaluate(async () => {
     const { rememberRecovery } = await import('/src/recovery.ts')

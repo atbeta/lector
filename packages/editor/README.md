@@ -21,12 +21,14 @@ IR 视图：未聚焦块自绘预览 DOM，聚焦块挂裸 CodeMirror 6 编该�
 - `largeDocument.ts` 的 `prepareOpen` 先按磁盘字节数和最长连续非空行数预检，通过后才采样首屏。密度投影超预算时丢弃采样结果，直接使用大文件档。普通长文在首屏绘制前登记尾部解析任务，换文档时一并取消。
 - `documentModes.ts` 的 `renderInitial` 在首屏绘制前为纯空白文档选定编辑档和初始段落。绘制时读取当前聚焦目标，首帧前的段落插入和切档可以覆盖初始选择。
 - `documentModes.ts` 负责切档时交接正文、历史和块表。进入源码档时分别传入当前正文和磁盘原文。离开前先取得保留原行尾的快照，只有正文变化时才重建块表。关闭文件时直接释放旧视图和历史。
-- `documentFile.ts` 提供 `editor.file`。文件层通过 `state()` 读取值快照，通过 `captureSave()` 获取已还原 BOM 和行尾的内容。写盘成功后调用同一快照的 `commit()`，让编辑器更新基线。返回 `dirty` 表示还有未保存的后续编辑，`stale` 表示回执已失效。
+- `documentFile.ts` 提供 `editor.file`，统一草稿读取与恢复。草稿只替换正文，保留当前文件的 BOM 和行尾规则。混合行尾文件保留草稿的实际分隔符，大文件跳过草稿。
+- `documentSession.ts` 提供文件状态值快照和版本比较。读取状态不序列化正文，采纳外部时间戳只推进磁盘基线。
+- `fileWrite.ts` 在结算聚焦块后获取当前承载的保存快照，封装编码后的内容、保存状态和写盘回执。写盘成功后调用同一快照的 `commit()`。返回 `dirty` 表示仍有本地改动，`stale` 表示该回执已失效。
 - `fileController.ts` 装配每个窗口的文件操作。会话切换完成后，只有最终生效的文档可以更新标题和检查草稿。`documentSave.ts` 串行写盘，`recoveryController.ts` 通过 `captureDraft()` 获取草稿，`fileView.ts` 更新窗口标题、空态和外部修改提示。
 
 等待异步结果时，先用 `sameBaseline` 检查会话和磁盘基线。即使路径和时间戳相同，重开或保存也会使旧读取失效。替换正文前再检查正文修订号，或直接用 `sameFileVersion` 检查三者。用户选择保留本地改动时，只有磁盘基线变化，仍要保留待写入的草稿。
 
-保存前结算聚焦块，定时草稿只读正文。写盘期间允许切档，回执由当前承载对照实际写出的快照更新基线。每次写盘只能结束自己的保存状态。
+保存请求在结算聚焦块前入队，状态回调触发的下一次保存也要等待前一笔结束。发起写盘前复核会话和磁盘基线，结束通知后再检查正文版本，只有本次保存的干净版本可以安全关闭。
 
 在仓库根目录执行 `bun test documentLifecycle documentFile editorChanges blockSurface` 验证加载、切档、通知和保存，执行 `bun run verify:ui -- --strict --session-only` 验证真实编辑器和草稿流程。
 
@@ -98,7 +100,7 @@ IR 视图：未聚焦块自绘预览 DOM，聚焦块挂裸 CodeMirror 6 编该�
 ## 块表和磁盘基线
 
 - `blockTable.ts` 负责首屏建表与整篇重解析。只有原文和类型都相同的首尾块可沿用旧 id。重建后，块表生命周期负责清理失效预览，`editorHistory.ts` 只接回保留 id 的输入历史并丢弃绑定旧块对象的结构操作。
-- `documentSession.ts` 校验保存回执并记录磁盘版本。`blockBaseline.ts` 用实际写出的快照更新各块基线。写盘期间继续编辑时，当前正文保持不变。
+- `saveSnapshot.ts` 的 `acceptSave` 校验回执的会话和修订号，再更新磁盘版本。`blockBaseline.ts` 用实际写出的快照更新各块基线。写盘期间继续编辑时，当前正文保持不变。
 - 块表顺序和 id 都与保存快照一致时，逐块判脏。结构有变化时，先比总长度，长度相同再逐片对照磁盘原文。撤销回磁盘内容后按当前块表重新建立干净基线。源码档由整篇 CM 独立判脏。
 
 执行 `bun test packages/editor/test/blockTable.test.ts packages/editor/test/documentSession.test.ts` 验证块身份、切片、存盘和回执处理。

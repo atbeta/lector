@@ -1,5 +1,5 @@
 import type { SaveResult } from '@lector/shell-web'
-import { sameBaseline, type FileDocument, type FileWrite } from './documentFile.ts'
+import { sameBaseline, sameFileVersion, type FileDocument, type FileState, type FileWrite } from './documentFile.ts'
 import { chooseConflict } from './dialog.ts'
 import { showToast } from './feedback.ts'
 import { t } from './i18n.ts'
@@ -15,18 +15,22 @@ interface SaveDeps {
 
 /** 同一会话串行写盘。排到队首再取快照和 mtime，重复保存干净版本不发第二次 IO。 */
 export function createDocumentSave({ doc, io, pendingBinding, reloadFromDisk, onSaved }: SaveDeps) {
-  let tail: { sessionId: number; done: Promise<boolean> } | null = null
+  let tail: { sessionId: number; done: Promise<void> } | null = null
 
-  function enqueue(saveAs: boolean, force: boolean): Promise<boolean> {
+  async function enqueue(saveAs: boolean, force: boolean): Promise<boolean> {
     const { sessionId } = doc.state()
-    const run = () => write(sessionId, saveAs, force)
-    const done = tail?.sessionId === sessionId ? tail.done.then(run, run) : run()
+    // 结算焦点和“保存中”通知都能同步触发下一次保存，必须在开始取快照之前占好队位。
+    const previous = tail?.sessionId === sessionId ? tail.done : null
+    let release!: () => void
+    const done = new Promise<void>(resolve => { release = resolve })
     tail = { sessionId, done }
-    const release = () => {
+    try {
+      if (previous) await previous
+      return await write(sessionId, saveAs, force)
+    } finally {
       if (tail?.done === done) tail = null
+      release()
     }
-    void done.then(release, release)
-    return done
   }
 
   /** true 表示当前会话已经可以安全离开，旧版写入成功但有新编辑时仍返回 false。 */
@@ -64,21 +68,30 @@ export function createDocumentSave({ doc, io, pendingBinding, reloadFromDisk, on
       if (!snapshot) return false
       const mtime = path === snapshot.path && !saveAs ? snapshot.mtimeMs : 0
       let result: SaveResult | null
-      snapshot.setSaving(true)
+      let clean: FileState | undefined
       try {
+        snapshot.setSaving(true)
+        if (!current()) return false
         result = await writeFile(path, snapshot.content, mtime, overwrite, current)
         if (!result || !current()) return false
         if (result.ok) {
           const outcome = snapshot.commit(path, result.current_mtime_ms)
           if (outcome === 'stale') return false
+          if (outcome === 'clean') clean = doc.state()
           onSaved(snapshot.path, path)
-          if (saveAs && outcome === 'clean') showToast(t('saved'))
-          return outcome === 'clean'
         }
       } finally {
         // 状态行结束“保存中”时必须已经能看到回执更新后的基线和脏标记。
         snapshot.setSaving(false)
       }
+      // 文件更名与保存结束的订阅者可能再次编辑或重开。只有刚提交的干净版本能安全离开。
+      if (result.ok) {
+        const now = doc.state()
+        if (!clean || now.dirty || !sameFileVersion(clean, now)) return false
+        if (saveAs) showToast(t('saved'))
+        return true
+      }
+      if (!current()) return false
       if (result.conflict && !overwrite) {
         const choice = await chooseConflict()
         if (!current()) return false
